@@ -31,8 +31,13 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Plans**: 3 plans
 
 Plans:
+**Wave 1**
 - [ ] 01-01-PLAN.md — 驗證 PyPI 套件、初始化 `.venv` 與原子快取，並打通 `2330` 端到端 Tracer 切片
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 01-02-PLAN.md — 擴展全市場 TWSE/TPEx 3 年借券與 Yahoo/FinMind 免費報價融資續傳擷取，並實作資料品質與防造假稽核閘門
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01-03-PLAN.md — 完成 5/20/60/120/240 天共用純函式特徵、1/3/5/20 天右設限目標、自動化零洩漏稽核、20 日淨空期 Walk-Forward 切分與全市場 CLI 管線
 
 ### Phase 2: 監督式模型與多週期分位校準
