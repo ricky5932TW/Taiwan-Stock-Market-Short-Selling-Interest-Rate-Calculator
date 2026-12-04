@@ -59,26 +59,26 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| DATA-01 | Pending | Pending |
-| DATA-02 | Pending | Pending |
-| DATA-03 | Pending | Pending |
-| MODL-01 | Pending | Pending |
-| MODL-02 | Pending | Pending |
-| MODL-03 | Pending | Pending |
-| MODL-04 | Pending | Pending |
-| GAME-01 | Pending | Pending |
-| GAME-02 | Pending | Pending |
-| EVAL-01 | Pending | Pending |
-| EVAL-02 | Pending | Pending |
-| EVAL-03 | Pending | Pending |
-| SYST-01 | Pending | Pending |
-| SYST-02 | Pending | Pending |
+| DATA-01 | Phase 1 | Pending |
+| DATA-02 | Phase 1 | Pending |
+| DATA-03 | Phase 1 | Pending |
+| MODL-01 | Phase 2 | Pending |
+| MODL-02 | Phase 2 | Pending |
+| MODL-03 | Phase 2 | Pending |
+| MODL-04 | Phase 2 | Pending |
+| GAME-01 | Phase 3 | Pending |
+| GAME-02 | Phase 3 | Pending |
+| EVAL-01 | Phase 4 | Pending |
+| EVAL-02 | Phase 4 | Pending |
+| EVAL-03 | Phase 4 | Pending |
+| SYST-01 | Phase 5 | Pending |
+| SYST-02 | Phase 5 | Pending |
 
 **Coverage:**
 - v1 requirements: 14 total
-- Mapped to phases: 0
-- Unmapped: 14
+- Mapped to phases: 14
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-04*
-*Last updated: 2026-12-04 after initial definition*
+*Last updated: 2026-12-04 after roadmap creation*
