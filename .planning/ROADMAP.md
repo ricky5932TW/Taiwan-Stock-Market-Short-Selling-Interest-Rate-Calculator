@@ -28,7 +28,12 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. 可重複執行腳本擷取並本地快取台股全市場近 3 年證交所公開借券成交資料（含費率、股數、日期）且具備缺漏與異常檢查紀錄
   2. 可透過免費報價 API（復用 `投資決策平台` 接口模式）取得對應個股融資餘額、股價與波動率，並完成嚴格時間對齊且通過無未來資訊洩漏檢查
   3. 可產出 `5 / 20 / 60 / 120 / 240` 天回看特徵與 `1 / 3 / 5 / 20` 天目標標籤資料集，並提供可重現的 Walk-Forward 時間切分索引
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+- [ ] 01-01-PLAN.md — 驗證 PyPI 套件、初始化 `.venv` 與原子快取，並打通 `2330` 端到端 Tracer 切片
+- [ ] 01-02-PLAN.md — 擴展全市場 TWSE/TPEx 3 年借券與 Yahoo/FinMind 免費報價融資續傳擷取，並實作資料品質與防造假稽核閘門
+- [ ] 01-03-PLAN.md — 完成 5/20/60/120/240 天共用純函式特徵、1/3/5/20 天右設限目標、自動化零洩漏稽核、20 日淨空期 Walk-Forward 切分與全市場 CLI 管線
 
 ### Phase 2: 監督式模型與多週期分位校準
 **Goal**: 以 scikit-learn 傳統監督式模型完成多回看窗口與多週期預測評估、特徵壓縮消融與多週期聯合分位校準，並將最佳模型與前處理管線序列化匯出。
@@ -79,7 +84,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 資料管線與特徵工程 | 0/TBD | Not started | - |
+| 1. 資料管線與特徵工程 | 0/3 | Planned | - |
 | 2. 監督式模型與多週期分位校準 | 0/TBD | Not started | - |
 | 3. 雙向借券博弈與最佳利率演算法 | 0/TBD | Not started | - |
 | 4. 雙重論證視覺化與撰文交接包 | 0/TBD | Not started | - |
