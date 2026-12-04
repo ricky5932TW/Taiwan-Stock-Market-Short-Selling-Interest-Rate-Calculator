@@ -1,0 +1,24 @@
+# Virtual environment (recreated via `uv sync`)
+.venv/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Local data cache & Parquet outputs
+data/raw/
+data/processed/
+*.parquet
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
