@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 02
-current_phase_name: 監督式模型與多週期分位校準
+current_phase: 03
+current_phase_name: 雙向借券博弈與最佳利率演算法
 status: complete
-stopped_at: Phase 2 complete — all 4 waves executed, 35 tests pass, model bundle exported
-last_updated: "2026-12-05T23:49:00Z"
-last_activity: 2026-12-05
-last_activity_desc: Phase 2 executed — Wave 1 MODL-01 Walk-Forward (180 cells × 11 folds), Wave 2 MODL-02 compression ablation (none/PCA/PLS), Wave 3 MODL-03 joint Pinball + quantile calibration, Wave 4 MODL-04 model bundle export + inference parity
-state_head: 9108e3c
+stopped_at: Phase 3 complete — all 3 waves executed, 58 tests pass, hazard rate model + optimal rates exported
+last_updated: "2026-12-06T00:05:30Z"
+last_activity: 2026-12-06
+last_activity_desc: Phase 3 executed — Wave 1 GAME-01 hazard rate model P(fit|r,H) with isotonic projection, Wave 2 GAME-02 expected return optimizer + quantile strategies, Wave 3 Walk-Forward backtest game vs baselines
+state_head: 6622a63
 progress:
   total_phases: 5
-  completed_phases: 2
-  total_plans: 8
-  completed_plans: 8
-  percent: 40
+  completed_phases: 3
+  total_plans: 11
+  completed_plans: 11
+  percent: 60
 ---
 
 # Project State
@@ -27,12 +27,12 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 
 ## Current Position
 
-Phase: 02 (監督式模型與多週期分位校準) — COMPLETE
-Plan: 4 of 4
-Status: Phase complete — all waves executed, model bundle exported
-Last activity: 2026-12-05 — Phase 2 execution complete (4 waves: Walk-Forward, compression ablation, joint calibration, model export)
+Phase: 03 (雙向借券博弈與最佳利率演算法) — COMPLETE
+Plan: 3 of 3
+Status: Phase complete — all waves executed, hazard rate model + optimal rates exported
+Last activity: 2026-12-06 — Phase 3 execution complete (3 waves: GAME-01 hazard rate, GAME-02 expected return optimizer + quantile strategies, GAME-01+02 Walk-Forward backtest)
 
-Progress: [██████████] 40%
+Progress: [██████████] 60%
 
 ## Performance Metrics
 
