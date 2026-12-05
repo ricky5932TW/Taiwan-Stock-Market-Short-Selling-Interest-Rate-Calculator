@@ -59,10 +59,20 @@ Plans:
 **Depends on**: Phase 2
 **Requirements**: [GAME-01, GAME-02]
 **Success Criteria** (what must be TRUE):
-  1. 跨週期風險函數（Hazard Rate）模型對任一掛單利率 $r$ 輸出的成交機率 $P(\text{fill} \mid r, H)$ 在 $H \in \{1, 3, 5, 20\}$ 天嚴格滿足跨週期單調性
-  2. 期望收益目標函數 $E[\text{return}(r, H)] = r \cdot P(\text{fill} \mid r, H) - c(H)$ 可穩定求出最佳平衡點利率，並同步輸出保守／平衡／積極等分位策略建議與預期成交率
+  1. 跨週期風險函數（Hazard Rate）模型對任一掛單利率 $r$ 輸出的成交機率 $P(\\text{fill} \\mid r, H)$ 在 $H \\in \\{1, 3, 5, 20\\}$ 天嚴格滿足跨週期單調性
+  2. 期望收益目標函數 $E[\\text{return}(r, H)] = r \\cdot P(\\text{fill} \\mid r, H) - c(H)$ 可穩定求出最佳平衡點利率，並同步輸出保守／平衡／積極等分位策略建議與預期成交率
   3. 回測評估可清楚呈現博弈最佳化策略與單純跟隨歷史均價／固定分位策略在成交率與實現利息上的差異
-**Plans**: TBD
+**Plans**: 3/3 planned
+
+Plans:
+**Wave 1** *(GAME-01 — Hazard Rate 風險函數模型)*
+- [ ] 03-01-PLAN.md — 跨週期風險函數模型：P(fill \| r, H) 單約束建模、isotonic regression 投影、模型匯出
+
+**Wave 2** *(GAME-02 — 期望收益最佳化，blocked on Wave 1)*
+- [ ] 03-02-PLAN.md — 期望收益目標函數 E[return(r, H)] = r · P(fill \| r, H) - c(H)、一維優化求解 r*(H)、保守／平衡／積極分位策略
+
+**Wave 3** *(GAME-01 + GAME-02，blocked on Wave 2)*
+- [ ] 03-03-PLAN.md — Walk-Forward 回測評估：博弈最佳化 vs 歷史均價 vs 固定分位，成交率與實現利息對比
 
 ### Phase 4: 雙重論證視覺化與撰文交接包
 **Goal**: 產出「證明模型真的有學到東西」與「說明 1 / 3 / 5 / 20 天週期關係」的數學推導、統計檢定與高品質圖表，並比照 `投資決策平台/paper/` 結構整理完整撰文交接包。
