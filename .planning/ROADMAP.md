@@ -13,7 +13,7 @@
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: 資料管線與特徵工程** - 建立台股全市場近 3 年借券成交、融資餘額、股價波動率擷取與無洩漏 Walk-Forward 特徵管線
-- [ ] **Phase 2: 監督式模型與多週期分位校準** - 完成多回看窗口×多預測週期 scikit-learn 基準、特徵壓縮比較、多週期聯合 Pinball Loss 分位校準與模型匯出
+- [x] **Phase 2: 監督式模型與多週期分位校準** - 完成多回看窗口×多預測週期 scikit-learn 基準、特徵壓縮比較、多週期聯合 Pinball Loss 分位校準與模型匯出
 - [ ] **Phase 3: 雙向借券博弈與最佳利率演算法** - 建立跨週期風險函數成交機率模型與空置成本期望收益最佳化，產出分位策略利率
 - [ ] **Phase 4: 雙重論證視覺化與撰文交接包** - 產出模型有效性與跨週期關係之數學／視覺化實證，並整理完整研究交接包
 - [ ] **Phase 5: 本地即時推論操作系統 v1** - 復用 `投資決策平台` UI/UX 與接口，建立輸入個股即可即時推論各週期與分位策略利率之本地系統
@@ -52,7 +52,20 @@ Plans:
   2. 產出特徵壓縮（如 PCA / PLS 等）前後的效能與穩定度消融比較結果
   3. 實作 `1 / 3 / 5 / 20` 天多週期聯合 Pinball Loss 與分位校準機制，且在分位／週期倒掛率與校準誤差上可與單週期模型直接量化對照
   4. 匯出完整可載入的已訓練模型與前處理管線成品，並以獨立推論測試驗證可重現輸出
-**Plans**: TBD
+**Plans**: 4/4 plans executed
+
+Plans:
+**Wave 1** (MODL-01 — Walk-Forward experiments)
+- [x] 02-01-PLAN.md — Walk-Forward Linear/KNN/MLP × lookback/horizon
+
+**Wave 2** *(MODL-02 — Feature compression ablation)*
+- [x] 02-02-PLAN.md — Feature compression ablation (none/PCA/PLS)
+
+**Wave 3** *(MODL-03 — Multi-horizon joint Pinball Loss + quantile calibration)*
+- [x] 02-03-PLAN.md — Multi-horizon joint Pinball Loss + quantile calibration
+
+**Wave 4** *(MODL-04 — Model bundle export + inference parity)*
+- [x] 02-04-PLAN.md — Model bundle export + standalone inference parity
 
 ### Phase 3: 雙向借券博弈與最佳利率演算法
 **Goal**: 從雙向借券撮合視角建立跨週期風險函數成交機率模型與考慮空置機會成本之期望收益最佳化演算法，求出「加強成交 × 最大化利益」最佳平衡點與多檔位分位策略。
@@ -82,7 +95,20 @@ Plans:
   1. 完成「模型有效性」實證套件：嚴格 Walk-Forward 對比 Naive Persistence、滾動歷史分位與 Target Shuffling，並產出 Lookback × Horizon Pinball Loss 改善率熱力圖、校準曲線／PIT 圖與特徵歸因（含壓縮前後對照）
   2. 完成「跨週期關係」數學推導與視覺化套件：生存機率期限結構、成交率 × 期望收益 Pareto 前緣、跨週期特徵權重遷移圖（Information Decay）與單／多週期交叉違規率對比圖
   3. 產出結構化交接資料夾（研究內文素材、實驗與消融數據表、整理好的圖表與圖說、以及明確記載「全市場 3 年資料區間」與「無未成交委託簿」限制的 Discussion 段落），可供外部撰文 agent 直接接手
-**Plans**: TBD
+**Plans**: 4/4 plans executed
+
+Plans:
+**Wave 1** (MODL-01 — Walk-Forward experiments)
+- [x] 02-01-PLAN.md — Walk-Forward Linear/KNN/MLP × lookback/horizon
+
+**Wave 2** *(MODL-02 — Feature compression ablation)*
+- [x] 02-02-PLAN.md — Feature compression ablation (none/PCA/PLS)
+
+**Wave 3** *(MODL-03 — Multi-horizon joint Pinball Loss + quantile calibration)*
+- [x] 02-03-PLAN.md — Multi-horizon joint Pinball Loss + quantile calibration
+
+**Wave 4** *(MODL-04 — Model bundle export + inference parity)*
+- [x] 02-04-PLAN.md — Model bundle export + standalone inference parity
 
 ### Phase 5: 本地即時推論操作系統 v1
 **Goal**: 復用 `C:\Users\ricky\OneDrive\文件\投資決策平台` 的本地伺服器架構、免費報價／融資接口與 UI/UX 設計，建立輸入個股即可即時推論並展示各週期與分位策略推薦出借利率的操作系統 v1。
@@ -93,7 +119,20 @@ Plans:
   1. 本地伺服器與前端介面可一鍵啟動，視覺與操作體驗延續 `投資決策平台` 風格，並復用既有報價／融資抓取與錯誤降級機制
   2. 使用者輸入任一台股代號後，系統自動抓取最新借券／融資／股價資料、載入已訓練模型即時推論，並清楚展示 `1 / 3 / 5 / 20` 天各週期與保守／平衡／積極等分位策略推薦利率與預期成交率
   3. 介面不包含模型訓練功能，對資料缺漏或非借券活躍標的提供明確狀態提示（UI 細節於 `$gsd-discuss-phase 5` 定案）
-**Plans**: TBD
+**Plans**: 4/4 plans executed
+
+Plans:
+**Wave 1** (MODL-01 — Walk-Forward experiments)
+- [x] 02-01-PLAN.md — Walk-Forward Linear/KNN/MLP × lookback/horizon
+
+**Wave 2** *(MODL-02 — Feature compression ablation)*
+- [x] 02-02-PLAN.md — Feature compression ablation (none/PCA/PLS)
+
+**Wave 3** *(MODL-03 — Multi-horizon joint Pinball Loss + quantile calibration)*
+- [x] 02-03-PLAN.md — Multi-horizon joint Pinball Loss + quantile calibration
+
+**Wave 4** *(MODL-04 — Model bundle export + inference parity)*
+- [x] 02-04-PLAN.md — Model bundle export + standalone inference parity
 
 ## Progress
 
@@ -103,7 +142,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. 資料管線與特徵工程 | 4/4 | Complete | 2026-12-05 |
-| 2. 監督式模型與多週期分位校準 | 0/TBD | Not started | - |
+| 2. 監督式模型與多週期分位校準 | 4/4 | Complete | 2026-12-05 |
 | 3. 雙向借券博弈與最佳利率演算法 | 0/TBD | Not started | - |
 | 4. 雙重論證視覺化與撰文交接包 | 0/TBD | Not started | - |
 | 5. 本地即時推論操作系統 v1 | 0/TBD | Not started | - |

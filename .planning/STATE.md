@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 01
-current_phase_name: 資料管線與特徵工程
+current_phase: 02
+current_phase_name: 監督式模型與多週期分位校準
 status: complete
-stopped_at: Phase 1 verified complete — all automated checks pass
-last_updated: "2026-12-05T08:39:30Z"
+stopped_at: Phase 2 complete — all 4 waves executed, 35 tests pass, model bundle exported
+last_updated: "2026-12-05T23:49:00Z"
 last_activity: 2026-12-05
-last_activity_desc: Phase 3 plans created — 3 plans (03-01, 03-02, 03-03) in .planning/phases/03-game-theory/; Phase 3 depends on Phase 2 completion
-state_head: 9994853b9c7be178ee50d9c1069368a36927ae76
+last_activity_desc: Phase 2 executed — Wave 1 MODL-01 Walk-Forward (180 cells × 11 folds), Wave 2 MODL-02 compression ablation (none/PCA/PLS), Wave 3 MODL-03 joint Pinball + quantile calibration, Wave 4 MODL-04 model bundle export + inference parity
+state_head: 9108e3c
 progress:
   total_phases: 5
-  completed_phases: 1
-  total_plans: 4
-  completed_plans: 4
-  percent: 20
+  completed_phases: 2
+  total_plans: 8
+  completed_plans: 8
+  percent: 40
 ---
 
 # Project State
@@ -27,12 +27,12 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 
 ## Current Position
 
-Phase: 01 (資料管線與特徵工程) — EXECUTING
-Plan: 3 of 3
-Status: Phase complete — ready for verification
-Last activity: 2026-12-04 — Phase 01 execution started
+Phase: 02 (監督式模型與多週期分位校準) — COMPLETE
+Plan: 4 of 4
+Status: Phase complete — all waves executed, model bundle exported
+Last activity: 2026-12-05 — Phase 2 execution complete (4 waves: Walk-Forward, compression ablation, joint calibration, model export)
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [██████████] 40%
 
 ## Performance Metrics
 
