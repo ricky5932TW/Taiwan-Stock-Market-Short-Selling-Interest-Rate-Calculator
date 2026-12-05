@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: 資料管線與特徵工程
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-12-05T03:48:49.588Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-12-05T04:22:56.074Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 01 execution started
-state_head: d112c46cb715eef06d5aaa04484af716a80a39a5
+state_head: 6c61ac94222c737cf50527e003d616874c346691
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 3
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-04)
 ## Current Position
 
 Phase: 01 (資料管線與特徵工程) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 Status: Ready to execute
 Last activity: 2026-12-04 — Phase 01 execution started
 
@@ -53,6 +53,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01-data-pipeline P01 | 15min | 3 tasks | 10 files |
+| Phase 01-data-pipeline P02 | 22min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -69,6 +70,9 @@ Recent decisions affecting current work:
 - [Phase 01]: Preserve raw SBL rate outliers outside [0.01%, 20.0%] with rate_outlier_flag and has_rate_outlier audit columns (D-03)
 - [Phase 01]: Leave target_max_rate_H and target_vwap_rate_H as NaN when target_has_fill_H == 0 (D-05)
 - [Phase 01]: Configure pytest --basetemp=.pytest_cache/tmp in pyproject.toml to avoid Windows Temp symlink PermissionError
+- [Phase 01]: Use TPEx sblTrans endpoint with ROC YYY/MM/DD date conversion on shared canonical SBL schema
+- [Phase 01]: Prefer market hint (.TW/.TWO) in Yahoo OHLCV with 400-day warm-up and FinMind -> TWSE/TPEx margin fallback with data_source provenance
+- [Phase 01]: Enforce non-destructive outlier flagging and 100% raw cache traceability in run_quality_gate
 
 ### Pending Todos
 
@@ -86,6 +90,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-05T03:48:49.538Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-12-05T04:22:56.018Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
