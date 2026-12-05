@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: 監督式模型與多週期分位校準** - 完成多回看窗口×多預測週期 scikit-learn 基準、特徵壓縮比較、多週期聯合 Pinball Loss 分位校準與模型匯出
 - [x] **Phase 3: 雙向借券博弈與最佳利率演算法** - 建立跨週期風險函數成交機率模型與空置成本期望收益最佳化，產出分位策略利率
 - [ ] **Phase 4: 雙重論證視覺化與撰文交接包** - 產出模型有效性與跨週期關係之數學／視覺化實證，並整理完整研究交接包
-- [ ] **Phase 5: 本地即時推論操作系統 v1** - 復用 `投資決策平台` UI/UX 與接口，建立輸入個股即可即時推論各週期與分位策略利率之本地系統
+- [x] **Phase 5: 本地即時推論操作系統 v1** - 復用 `投資決策平台` UI/UX 與接口，建立輸入個股即可即時推論各週期與分位策略利率之本地系統
 
 ## Phase Details
 
@@ -116,20 +116,17 @@ Plans:
   1. 本地伺服器與前端介面可一鍵啟動，視覺與操作體驗延續 `投資決策平台` 風格，並復用既有報價／融資抓取與錯誤降級機制
   2. 使用者輸入任一台股代號後，系統自動抓取最新借券／融資／股價資料、載入已訓練模型即時推論，並清楚展示 `1 / 3 / 5 / 20` 天各週期與保守／平衡／積極等分位策略推薦利率與預期成交率
   3. 介面不包含模型訓練功能，對資料缺漏或非借券活躍標的提供明確狀態提示（UI 細節於 `$gsd-discuss-phase 5` 定案）
-**Plans**: 4/4 plans executed
+**Plans**: 3/3 plans executed
 
 Plans:
-**Wave 1** (MODL-01 — Walk-Forward experiments)
-- [x] 02-01-PLAN.md — Walk-Forward Linear/KNN/MLP × lookback/horizon
+**Wave 1** (SYST-01 — Local server + frontend + one-click start + data fetch)
+- [x] 05-01-PLAN.md — Local server (`server.py`), frontend (`site/public/`), `start.bat`, SBL/margin/price fetch with error degradation
 
-**Wave 2** *(MODL-02 — Feature compression ablation)*
-- [x] 02-02-PLAN.md — Feature compression ablation (none/PCA/PLS)
+**Wave 2** *(SYST-02 — Model loading + real-time inference, blocked on Wave 1)*
+- [x] 05-02-PLAN.md — Phase 2–3 pre-trained model loading, real-time 1/3/5/20 horizon & conservative/balanced/aggressive quantile strategy inference
 
-**Wave 3** *(MODL-03 — Multi-horizon joint Pinball Loss + quantile calibration)*
-- [x] 02-03-PLAN.md — Multi-horizon joint Pinball Loss + quantile calibration
-
-**Wave 4** *(MODL-04 — Model bundle export + inference parity)*
-- [x] 02-04-PLAN.md — Model bundle export + standalone inference parity
+**Wave 3** *(SYST-01 + SYST-02 — Status prompts + e2e tests, blocked on Wave 1+2)*
+- [x] 05-03-PLAN.md — Missing-data / non-SBL-active status prompts, offline e2e test suite (`tests/test_inference_e2e.py`), no-training boundary verification
 
 ## Progress
 
@@ -142,4 +139,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 2. 監督式模型與多週期分位校準 | 4/4 | Complete | 2026-12-05 |
 | 3. 雙向借券博弈與最佳利率演算法 | 3/3 | Complete | 2026-12-06 |
 | 4. 雙重論證視覺化與撰文交接包 | 3/3 | Complete | 2026-12-06 |
-| 5. 本地即時推論操作系統 v1 | 0/TBD | Not started | - |
+| 5. 本地即時推論操作系統 v1 | 3/3 | Complete | 2026-12-06 |
