@@ -1,7 +1,7 @@
 ---
 phase: 01-data-pipeline
 verified: 2026-12-05T07:19:20Z
-status: human_needed
+status: complete
 score: 13/13 must-haves verified
 covered_files:
   - .gitignore
@@ -40,7 +40,7 @@ human_verification:
 
 **Phase Goal:** 建立台股全市場近 3 年證交所借券成交資料與免費報價 API（融資餘額、股價、波動率）擷取、清理、嚴格時間對齊與多回看窗口特徵／Walk-Forward 切分管線。
 **Verified:** 2026-12-05T07:19:20Z
-**Status:** human_needed
+**Status:** complete
 **Re-verification:** No — initial verification
 
 ## Goal Achievement

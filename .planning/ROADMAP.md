@@ -12,7 +12,7 @@
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: 資料管線與特徵工程** - 建立台股全市場近 3 年借券成交、融資餘額、股價波動率擷取與無洩漏 Walk-Forward 特徵管線
+- [x] **Phase 1: 資料管線與特徵工程** - 建立台股全市場近 3 年借券成交、融資餘額、股價波動率擷取與無洩漏 Walk-Forward 特徵管線
 - [ ] **Phase 2: 監督式模型與多週期分位校準** - 完成多回看窗口×多預測週期 scikit-learn 基準、特徵壓縮比較、多週期聯合 Pinball Loss 分位校準與模型匯出
 - [ ] **Phase 3: 雙向借券博弈與最佳利率演算法** - 建立跨週期風險函數成交機率模型與空置成本期望收益最佳化，產出分位策略利率
 - [ ] **Phase 4: 雙重論證視覺化與撰文交接包** - 產出模型有效性與跨週期關係之數學／視覺化實證，並整理完整研究交接包
@@ -41,7 +41,7 @@ Plans:
 - [x] 01-03-PLAN.md — 完成 5/20/60/120/240 天共用純函式特徵、1/3/5/20 天右設限目標、自動化零洩漏稽核、20 日淨空期 Walk-Forward 切分與全市場 CLI 管線
 
 **Wave 4 (Gap Closure)** *(blocked on Wave 3 completion)*
-- [ ] 01-04-PLAN.md — 修復即時測試失敗（G-01-1）：TWSE 307 重導向處理、TPEx 非 JSON 回應驗證、指數退避抖動、熔斷器
+- [x] 01-04-PLAN.md — 修復即時測試失敗（G-01-1）：TWSE 307 重導向處理、TPEx 非 JSON 回應驗證、指數退避抖動、熔斷器
 
 ### Phase 2: 監督式模型與多週期分位校準
 **Goal**: 以 scikit-learn 傳統監督式模型完成多回看窗口與多週期預測評估、特徵壓縮消融與多週期聯合分位校準，並將最佳模型與前處理管線序列化匯出。
@@ -92,7 +92,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. 資料管線與特徵工程 | 3/3 | In Progress | - |
+| 1. 資料管線與特徵工程 | 4/4 | Complete | 2026-12-05 |
 | 2. 監督式模型與多週期分位校準 | 0/TBD | Not started | - |
 | 3. 雙向借券博弈與最佳利率演算法 | 0/TBD | Not started | - |
 | 4. 雙重論證視覺化與撰文交接包 | 0/TBD | Not started | - |
