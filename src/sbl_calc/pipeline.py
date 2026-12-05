@@ -246,6 +246,7 @@ def run_tracer_slice(
             max_retries=config.max_retries,
             rate_min_pct=config.rate_min_pct,
             rate_max_pct=config.rate_max_pct,
+            max_backoff_sec=config.max_backoff_sec,
         )
         if not day_df.empty:
             raw_sbl_frames.append(day_df)
@@ -292,8 +293,9 @@ def run_tracer_slice(
     )
 
     # 5. Embargoed 1-fold chronological split verification (D-09)
-    split_info = compute_embargoed_split(
+    split_info = generate_walk_forward_splits(
         dataset_df["trade_date"].astype(str).tolist(),
+        mode="expanding",
         embargo_days=config.embargo_days,
     )
 
@@ -330,6 +332,9 @@ def run_tracer_slice(
                 dataset_df["market_margin_balance_bn"].isna().mean()
             ),
         },
+        "sbl_markets_fetched": ["TWSE"],
+        "sbl_rows_by_market": {"TWSE": sbl_active_days, "TPEx": 0},
+        "tpex_provenance": {"status": "out_of_scope", "scope_decision": "D-11"},
         "lookback_windows": list(config.lookback_windows),
         "horizons": list(config.horizons),
         "split": split_info,

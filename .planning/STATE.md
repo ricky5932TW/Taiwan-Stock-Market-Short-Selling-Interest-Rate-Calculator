@@ -2,16 +2,16 @@
 gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: 資料管線與特徵工程
-status: verifying
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-12-05T06:57:45.890Z"
-last_activity: 2026-12-04
-last_activity_desc: Phase 01 execution started
+status: gap_closure
+stopped_at: Gap closure plan 01-04 created for G-01-1
+last_updated: "2026-12-05T08:38:48Z"
+last_activity: 2026-12-05
+last_activity_desc: Gap closure plan 01-04 created for live smoke test failures
 state_head: 9994853b9c7be178ee50d9c1069368a36927ae76
 progress:
   total_phases: 5
   completed_phases: 0
-  total_plans: 3
+  total_plans: 4
   completed_plans: 3
   percent: 0
 ---
@@ -55,6 +55,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01-data-pipeline P01 | 15min | 3 tasks | 10 files |
 | Phase 01-data-pipeline P02 | 22min | 3 tasks | 5 files |
 | Phase 01 P03 | 14min | 3 tasks | 7 files |
+| Phase 01 P04 (gap closure) | ~20min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -76,6 +77,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Enforce non-destructive outlier flagging and 100% raw cache traceability in run_quality_gate
 - [Phase 01]: Keep build_symbol_features stateless per-symbol and delegate build_panel_features per symbol for bit-identical training-serving parity
 - [Phase 01]: Gate run_full_pipeline on run_leakage_audit before writing features_targets.parquet and calibrate 60-day SBL liquidity tiers empirically via p25/p75 quantiles
+- [Phase 01 Gap G-01-1]: Harden _http_get_json_with_retry with 307/302 redirect handling, content-type validation, exponential backoff+jitter, and circuit breaker (max_daily_requests=100)
 
 ### Pending Todos
 

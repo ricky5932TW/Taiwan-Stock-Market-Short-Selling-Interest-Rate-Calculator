@@ -28,7 +28,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   1. 可重複執行腳本擷取並本地快取台股全市場近 3 年證交所公開借券成交資料（含費率、股數、日期）且具備缺漏與異常檢查紀錄
   2. 可透過免費報價 API（復用 `投資決策平台` 接口模式）取得對應個股融資餘額、股價與波動率，並完成嚴格時間對齊且通過無未來資訊洩漏檢查
   3. 可產出 `5 / 20 / 60 / 120 / 240` 天回看特徵與 `1 / 3 / 5 / 20` 天目標標籤資料集，並提供可重現的 Walk-Forward 時間切分索引
-**Plans**: 3/3 plans executed
+**Plans**: 4/4 plans executed
 
 Plans:
 **Wave 1**
@@ -39,6 +39,9 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [x] 01-03-PLAN.md — 完成 5/20/60/120/240 天共用純函式特徵、1/3/5/20 天右設限目標、自動化零洩漏稽核、20 日淨空期 Walk-Forward 切分與全市場 CLI 管線
+
+**Wave 4 (Gap Closure)** *(blocked on Wave 3 completion)*
+- [ ] 01-04-PLAN.md — 修復即時測試失敗（G-01-1）：TWSE 307 重導向處理、TPEx 非 JSON 回應驗證、指數退避抖動、熔斷器
 
 ### Phase 2: 監督式模型與多週期分位校準
 **Goal**: 以 scikit-learn 傳統監督式模型完成多回看窗口與多週期預測評估、特徵壓縮消融與多週期聯合分位校準，並將最佳模型與前處理管線序列化匯出。

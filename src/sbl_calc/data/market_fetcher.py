@@ -492,7 +492,16 @@ def fetch_yahoo_daily_bars(
                 )
             atomic_write_json(cache_path, payload)
 
-    bars = parse_bars(payload)
+    # Extract the Yahoo chart result[0] object regardless of cache hit/miss.
+    # The Yahoo API response wraps everything under {"chart": {"result": [...]}}.
+    # parse_bars expects the inner result[0] dict, not the full response.
+    chart_obj = payload.get("chart") if isinstance(payload, dict) else None
+    result_list = chart_obj.get("result") if isinstance(chart_obj, dict) else None
+    if isinstance(result_list, list) and len(result_list) > 0:
+        bars = parse_bars(result_list[0])
+    else:
+        # Fallback: maybe payload is already the result[0] dict (older cache format)
+        bars = parse_bars(payload if isinstance(payload, dict) else {})
     if not bars:
         return pd.DataFrame(columns=list(YAHOO_BAR_COLUMNS))
 

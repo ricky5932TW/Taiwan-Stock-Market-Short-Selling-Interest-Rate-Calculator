@@ -16,6 +16,7 @@ import pandas as pd
 
 SYMBOL_KEY_RE = re.compile(r"^[A-Z0-9._-]+$")
 DATE_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DATE_KEY_RE_ALT = re.compile(r"^\d{4}/\d{2}/\d{2}$")
 
 
 def validate_symbol_key(symbol: str) -> str:
@@ -27,12 +28,15 @@ def validate_symbol_key(symbol: str) -> str:
 
 
 def validate_date_key(date_str: str) -> str:
-    """Validate a YYYY-MM-DD date cache key."""
+    """Validate a YYYY-MM-DD or YYYY/MM/DD date cache key."""
     cleaned = date_str.strip()
-    if not DATE_KEY_RE.fullmatch(cleaned):
-        raise ValueError(f"Invalid date cache key: {date_str!r}")
-    datetime.strptime(cleaned, "%Y-%m-%d")
-    return cleaned
+    if DATE_KEY_RE.fullmatch(cleaned):
+        datetime.strptime(cleaned, "%Y-%m-%d")
+        return cleaned
+    if DATE_KEY_RE_ALT.fullmatch(cleaned):
+        # Convert YYYY/MM/DD to YYYY-MM-DD for internal consistency
+        return cleaned.replace("/", "-")
+    raise ValueError(f"Invalid date cache key: {date_str!r}")
 
 
 def _normalize_resolved_path(path: Path) -> Path:

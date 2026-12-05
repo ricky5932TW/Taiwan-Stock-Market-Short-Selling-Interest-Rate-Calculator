@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import random
 import re
 import time
 import urllib.error
@@ -35,6 +37,30 @@ TWSE_SBL_URL = "https://www.twse.com.tw/rwd/zh/lending/t13sa710"
 TPEX_SBL_URL = "https://www.tpex.org.tw/www/zh-tw/sbl/sblTrans"
 DEFAULT_TIMEOUT_SEC = 15.0
 SHARES_PER_LOT = 1000
+
+# Retryable HTTP status codes.
+# NOTE: 301/302/303/307/308 are intentionally excluded: urllib.request.urlopen already
+# auto-follows same-origin redirects, and a cross-origin final URL is rejected by the
+# same-origin gate below. Keeping redirects in this set would cause blind same-URL retries.
+RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+# Markers that indicate an anti-bot / human-verification challenge page. We never attempt to
+# solve, bypass, or wait out such challenges - we abort immediately (T-01-11).
+ANTI_BOT_MARKERS: tuple[str, ...] = (
+    "captcha",
+    "recaptcha",
+    "challenge-platform",
+    "cf-turnstile",
+    "g-recaptcha",
+    "hcaptcha",
+    "cf_chl_opt",
+    "__cf_chl",
+)
+
+# Default cap on any single retry sleep (computed backoff or Retry-After), keeps tests fast.
+DEFAULT_MAX_BACKOFF_SEC: float = 30.0
+
+_LOGGER = logging.getLogger(__name__)
 
 RAW_SBL_COLUMNS: tuple[str, ...] = (
     "trade_date",
@@ -128,39 +154,175 @@ def _parse_number(raw: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
+def _origin(url: str) -> tuple[str, str]:
+    """Return the (scheme, netloc) origin tuple for a URL (lower-cased scheme/host)."""
+    parsed = urllib.parse.urlsplit(url)
+    return (parsed.scheme.lower(), parsed.netloc.lower())
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Parse a Retry-After header expressed as integer (or float) seconds.
+
+    Only the ``delta-seconds`` form is supported; HTTP-date forms are ignored (returns None).
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        return None
+    if seconds < 0 or not math.isfinite(seconds):
+        return None
+    return seconds
+
+
 def _http_get_json_with_retry(
     url: str,
     *,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_retries: int = 3,
     delay_sec: float = 0.35,
+    max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
 ) -> dict[str, Any]:
+    """Fetch a JSON document with bounded exponential backoff + jitter.
+
+    Resilience contract (G-01-1 / T-01-09..T-01-13):
+
+    * Redirects: ``urllib.request.urlopen`` auto-follows same-origin redirects. After the
+      response is obtained we compare ``resp.geturl()`` against the original URL and refuse
+      any cross-origin final URL with ``UpstreamError(502)``. Redirect status codes are NOT
+      retried (auto-follow already handled them).
+    * Content-Type: the FINAL response must advertise ``application/json`` (optionally with a
+      ``;charset=...`` parameter); anything else raises ``UpstreamError(502)`` naming both the
+      final URL and the content-type. JSON decode failures are converted to ``UpstreamError``
+      so ``JSONDecodeError`` never leaks to callers.
+    * Retry-After: for HTTP 429/503 the ``Retry-After`` header (integer seconds) is honoured;
+      the sleep before the next attempt is ``max(computed_backoff_with_jitter, retry_after)``
+      capped at ``max_backoff_sec``.
+    * Anti-bot: if the body contains CAPTCHA / Turnstile / challenge markers we raise
+      ``UpstreamError(403)`` immediately and never retry.
+
+    There is deliberately NO module-global daily request counter: a full-market 3-year
+    backfill needs on the order of ~1500 requests, so a global daily cap would break normal
+    backfills and leak state across tests. Rate protection is per-call ``delay_sec`` plus
+    bounded ``max_retries`` with exponential backoff and jitter.
+
+    Args:
+        url: Target URL to fetch.
+        timeout: Per-request timeout in seconds.
+        max_retries: Maximum number of attempts (>= 1).
+        delay_sec: Base delay between attempts (exponential backoff + jitter).
+        max_backoff_sec: Upper bound on any single retry sleep (backoff or Retry-After).
+
+    Returns:
+        Parsed JSON object (dict).
+
+    Raises:
+        UpstreamError: On HTTP errors, cross-origin redirects, non-JSON content-type,
+            anti-bot challenges, JSON decode errors, or exhausted retries.
+    """
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/json, text/plain, */*",
     }
+    original_origin = _origin(url)
     last_err: Exception | None = None
-    for attempt in range(max_retries):
-        if delay_sec > 0:
-            time.sleep(delay_sec if attempt == 0 else delay_sec * (2**attempt))
+    attempts = max(1, int(max_retries))
+
+    for attempt in range(attempts):
+        computed_backoff = 0.0
+        if delay_sec > 0 and attempt > 0:
+            # Exponential backoff with jitter: delay * 2^(attempt-1) * (1 +/- 25%)
+            computed_backoff = delay_sec * (2 ** (attempt - 1))
+            jitter = 1.0 + random.uniform(-0.25, 0.25)
+            computed_backoff *= jitter
+
         req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw_text = resp.read().decode("utf-8", errors="replace")
-            payload = json.loads(raw_text)
-            if not isinstance(payload, dict):
-                raise UpstreamError(502, f"Unexpected non-object JSON from {url}")
-            return payload
+                final_url = resp.geturl() or url
+
+                # Same-origin gate: refuse cross-origin redirects (T-01-13).
+                if _origin(final_url) != original_origin:
+                    raise UpstreamError(
+                        502,
+                        f"Cross-origin redirect refused: {url} -> {final_url}",
+                    )
+
+                raw_bytes = resp.read()
+                content_type = resp.headers.get("Content-Type", "") or ""
+
+                # Anti-bot challenge guard: abort immediately, never retry/solve (T-01-11).
+                lowered_marker_haystack = raw_bytes[:8192].decode(
+                    "utf-8", errors="ignore"
+                ).lower()
+                for marker in ANTI_BOT_MARKERS:
+                    if marker in lowered_marker_haystack:
+                        raise UpstreamError(
+                            403,
+                            f"Anti-bot challenge detected (marker={marker!r}) at {final_url}; "
+                            "aborting without retry",
+                        )
+
+                # Final content-type must be JSON (T-01-09).
+                if not content_type.lower().startswith("application/json"):
+                    raise UpstreamError(
+                        502,
+                        f"Non-JSON content-type {content_type!r} from {final_url} "
+                        f"(original {url})",
+                    )
+
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                try:
+                    payload = json.loads(raw_text)
+                except json.JSONDecodeError as exc:
+                    raise UpstreamError(
+                        502,
+                        f"Invalid JSON from {final_url} (Content-Type: {content_type}): {exc}",
+                    ) from exc
+
+                if not isinstance(payload, dict):
+                    raise UpstreamError(
+                        502, f"Unexpected non-object JSON from {final_url}"
+                    )
+                return payload
+
+        except UpstreamError:
+            # Our own validation failures (cross-origin, non-JSON, anti-bot, bad JSON) are
+            # terminal - never retry them.
+            raise
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < max_retries:
-                last_err = exc
-                continue
-            raise UpstreamError(exc.code, f"HTTP {exc.code} from {url}: {exc.reason}") from exc
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last_err = exc
-            if attempt + 1 < max_retries:
+            retry_after = (
+                _parse_retry_after(exc.headers.get("Retry-After"))
+                if exc.code in (429, 503) and exc.headers is not None
+                else None
+            )
+            if exc.code in RETRYABLE_STATUS_CODES and attempt + 1 < attempts:
+                sleep_sec = computed_backoff
+                if retry_after is not None:
+                    sleep_sec = max(sleep_sec, retry_after)
+                sleep_sec = min(sleep_sec, max_backoff_sec)
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
                 continue
-            raise UpstreamError(502, f"Upstream request failed for {url}: {exc}") from exc
+            raise UpstreamError(
+                exc.code, f"HTTP {exc.code} from {url}: {exc.reason}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            last_err = exc
+            if attempt + 1 < attempts:
+                sleep_sec = min(computed_backoff, max_backoff_sec)
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
+                continue
+            raise UpstreamError(
+                502, f"Upstream request failed for {url}: {exc}"
+            ) from exc
+
     raise UpstreamError(502, f"Upstream request failed for {url}: {last_err}")
 
 
@@ -307,6 +469,7 @@ def fetch_sbl_day_twse(
     timeout: float = DEFAULT_TIMEOUT_SEC,
     rate_min_pct: float = RATE_MIN_PCT,
     rate_max_pct: float = RATE_MAX_PCT,
+    max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
 ) -> pd.DataFrame:
     """Fetch one day of TWSE public SBL transactions with disk-first atomic caching."""
     norm_date = validate_date_key(trade_date)
@@ -329,6 +492,7 @@ def fetch_sbl_day_twse(
             timeout=timeout,
             max_retries=max_retries,
             delay_sec=delay_sec,
+            max_backoff_sec=max_backoff_sec,
         )
         atomic_write_json(cache_path, payload)
 
@@ -352,8 +516,14 @@ def fetch_sbl_day_tpex(
     timeout: float = DEFAULT_TIMEOUT_SEC,
     rate_min_pct: float = RATE_MIN_PCT,
     rate_max_pct: float = RATE_MAX_PCT,
+    max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
 ) -> pd.DataFrame:
-    """Fetch one day of TPEx public SBL transactions with ROC date conversion and atomic caching."""
+    """Fetch one day of TPEx public SBL transactions with ROC date conversion and atomic caching.
+
+    On ``UpstreamError`` after retries are exhausted this logs a WARNING with the URL, status
+    and a provenance string, then re-raises. It never silently returns an empty DataFrame -
+    the caller is responsible for recording provenance and deciding whether to abort.
+    """
     norm_date = validate_date_key(trade_date)
     norm_sym = validate_symbol_key(stock_no) if stock_no else None
     cache_path = sbl_tpex_cache_path(Path(cache_dir), norm_date, norm_sym)
@@ -369,12 +539,24 @@ def fetch_sbl_day_tpex(
         if norm_sym:
             params["stkno"] = norm_sym
         url = f"{TPEX_SBL_URL}?{urllib.parse.urlencode(params, safe='/')}"
-        payload = _http_get_json_with_retry(
-            url,
-            timeout=timeout,
-            max_retries=max_retries,
-            delay_sec=delay_sec,
-        )
+        try:
+            payload = _http_get_json_with_retry(
+                url,
+                timeout=timeout,
+                max_retries=max_retries,
+                delay_sec=delay_sec,
+                max_backoff_sec=max_backoff_sec,
+            )
+        except UpstreamError as exc:
+            _LOGGER.warning(
+                "TPEx SBL fetch failed for %s (status=%s, market=TPEx, date=%s, url=%s): %s",
+                norm_date,
+                getattr(exc, "status", "unknown"),
+                norm_date,
+                url,
+                exc,
+            )
+            raise
         atomic_write_json(cache_path, payload)
 
     return parse_tpex_sbl_payload(
@@ -496,6 +678,7 @@ def backfill_sbl_range(
                         max_retries=cfg.max_retries,
                         rate_min_pct=cfg.rate_min_pct,
                         rate_max_pct=cfg.rate_max_pct,
+                        max_backoff_sec=getattr(cfg, "max_backoff_sec", DEFAULT_MAX_BACKOFF_SEC),
                     )
                 except Exception as exc:
                     ledger.mark_failed(key, str(exc))
@@ -530,6 +713,7 @@ def backfill_sbl_range(
                         max_retries=cfg.max_retries,
                         rate_min_pct=cfg.rate_min_pct,
                         rate_max_pct=cfg.rate_max_pct,
+                        max_backoff_sec=getattr(cfg, "max_backoff_sec", DEFAULT_MAX_BACKOFF_SEC),
                     )
                 except Exception as exc:
                     ledger.mark_failed(key, str(exc))

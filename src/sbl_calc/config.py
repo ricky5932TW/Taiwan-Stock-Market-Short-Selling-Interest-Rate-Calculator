@@ -26,6 +26,7 @@ class PipelineConfig:
     processed_dir: Path = Path("data/processed")
     request_delay_sec: float = 0.35
     max_retries: int = 3
+    max_backoff_sec: float = 30.0
 
     def __post_init__(self) -> None:
         if not self.lookback_windows or any(w <= 0 for w in self.lookback_windows):
@@ -45,5 +46,7 @@ class PipelineConfig:
             raise ValueError("request_delay_sec must be >= 0")
         if self.max_retries < 1:
             raise ValueError("max_retries must be >= 1")
+        if self.max_backoff_sec <= 0:
+            raise ValueError("max_backoff_sec must be > 0")
         object.__setattr__(self, "raw_cache_dir", Path(self.raw_cache_dir))
         object.__setattr__(self, "processed_dir", Path(self.processed_dir))
