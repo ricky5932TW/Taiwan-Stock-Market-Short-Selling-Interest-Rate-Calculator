@@ -7,9 +7,9 @@
 
 ### 資料管線與特徵工程
 
-- [ ] **DATA-01**: 建立台股全市場近 3 年證交所公開借券成交資料（費率、股數、日期等）擷取、清理與本地快取管線
-- [ ] **DATA-02**: 透過免費報價 API（復用 `投資決策平台` 資料接口模式）擷取對應個股之融資餘額、股價與波動率，並與借券成交資料完成嚴格時間對齊（無未來資訊洩漏）
-- [ ] **DATA-03**: 建構 `5 / 20 / 60 / 120 / 240` 天多回看窗口特徵與 `1 / 3 / 5 / 20` 天未來目標標籤，並支援嚴格 Walk-Forward 時間切分
+- [x] **DATA-01**: 建立台股全市場近 3 年證交所公開借券成交資料（費率、股數、日期等）擷取、清理與本地快取管線
+- [x] **DATA-02**: 透過免費報價 API（復用 `投資決策平台` 資料接口模式）擷取對應個股之融資餘額、股價與波動率，並與借券成交資料完成嚴格時間對齊（無未來資訊洩漏）
+- [x] **DATA-03**: 建構 `5 / 20 / 60 / 120 / 240` 天多回看窗口特徵與 `1 / 3 / 5 / 20` 天未來目標標籤，並支援嚴格 Walk-Forward 時間切分
 
 ### 監督式模型與多週期分位校準
 
@@ -59,9 +59,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| DATA-01 | Phase 1 | Pending |
-| DATA-02 | Phase 1 | Pending |
-| DATA-03 | Phase 1 | Pending |
+| DATA-01 | Phase 1 | Complete |
+| DATA-02 | Phase 1 | Complete |
+| DATA-03 | Phase 1 | Complete |
 | MODL-01 | Phase 2 | Pending |
 | MODL-02 | Phase 2 | Pending |
 | MODL-03 | Phase 2 | Pending |
