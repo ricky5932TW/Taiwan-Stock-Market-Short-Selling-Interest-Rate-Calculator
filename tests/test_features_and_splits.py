@@ -1,0 +1,273 @@
+"""Unit, parity, leakage-audit, Walk-Forward split, and pipeline tests for Phase 1 Plan 01-03."""
+
+from __future__ import annotations
+
+import math
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from sbl_calc.config import HORIZONS, LOOKBACK_WINDOWS
+from sbl_calc.features.builder import (
+    build_panel_features,
+    build_symbol_features,
+    list_feature_columns,
+)
+from sbl_calc.features.targets import attach_horizon_targets, list_target_columns
+
+
+def _generate_trading_dates(start: date, count: int) -> list[str]:
+    out: list[str] = []
+    cur = start
+    while len(out) < count:
+        if cur.weekday() < 5:
+            out.append(cur.isoformat())
+        cur += timedelta(days=1)
+    return out
+
+
+def _make_symbol_frame(
+    symbol: str,
+    trade_dates: list[str],
+    *,
+    market: str = "TWSE",
+    asset_type: str = "stock",
+    base_close: float = 100.0,
+    base_rate: float = 1.5,
+    leading_no_trade_days: int = 3,
+    zero_stretch: tuple[int, int] = (20, 45),
+) -> pd.DataFrame:
+    """Create a deterministic aligned single-symbol frame for feature/target testing."""
+    n = len(trade_dates)
+    rows: list[dict[str, object]] = []
+    for i, dt in enumerate(trade_dates):
+        close_px = round(base_close + i * 0.4 + math.sin(i * 0.3) * 2.5, 4)
+        open_px = round(close_px - 0.5, 4)
+        high_px = round(max(open_px, close_px) + 1.8, 4)
+        low_px = round(min(open_px, close_px) - 1.4, 4)
+        volume = 1_000_000 + i * 15_000
+        margin_bal = 10_000.0 + i * 25.0
+        mkt_margin = 3000.0 + i * 3.0
+
+        in_zero_stretch = zero_stretch[0] <= i < zero_stretch[1]
+        has_trade = (i >= leading_no_trade_days) and (not in_zero_stretch) and (i % 2 == 0 or i < 15)
+        if has_trade:
+            vwap_rate = round(base_rate + (i % 7) * 0.2, 4)
+            max_rate = round(vwap_rate + 0.35, 4)
+            total_shares = float((10 + (i % 5) * 5) * 1000)
+            trade_count = 2 + (i % 3)
+        else:
+            vwap_rate = np.nan
+            max_rate = np.nan
+            total_shares = 0.0
+            trade_count = 0
+
+        rows.append(
+            {
+                "trade_date": dt,
+                "symbol": symbol,
+                "market": market,
+                "asset_type": asset_type,
+                "open": open_px,
+                "high": high_px,
+                "low": low_px,
+                "close": close_px,
+                "volume": volume,
+                "vwap_rate": vwap_rate,
+                "max_rate": max_rate,
+                "total_shares": total_shares,
+                "trade_count": trade_count,
+                "margin_balance": margin_bal,
+                "market_margin_balance_bn": mkt_margin,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_feature_builder_all_five_windows_and_values() -> None:
+    """Verify all 5/20/60/120/240d SBL, price/volatility, and margin features (D-08)."""
+    trade_dates = _generate_trading_dates(date(2024, 1, 2), 260)
+    raw = _make_symbol_frame("2330", trade_dates, leading_no_trade_days=3)
+
+    feat_df = build_symbol_features(raw, LOOKBACK_WINDOWS)
+    expected_cols = list_feature_columns(LOOKBACK_WINDOWS)
+
+    assert len(feat_df) == 260
+    assert set(expected_cols).issubset(set(feat_df.columns))
+
+    # All 5 lookback windows must be present across SBL, price/vol, and margin families
+    for w in (5, 20, 60, 120, 240):
+        for prefix in (
+            "sbl_active_ratio",
+            "sbl_cum_shares",
+            "sbl_vwap_mean",
+            "sbl_vwap_std",
+            "sbl_vwap_q50",
+            "sbl_vwap_q75",
+            "sbl_vwap_q90",
+            "sbl_max_rate",
+            "ret_log",
+            "realized_vol_ann",
+            "parkinson_vol_ann",
+            "atr_pct",
+            "volume_log_mean",
+            "margin_bal_chg",
+            "margin_to_vol",
+            "market_margin_chg",
+        ):
+            assert f"{prefix}_{w}d" in feat_df.columns
+
+    # Leading zero-trade days: never backfilled, days_since_last_trade is NaN
+    assert feat_df.loc[0:2, "last_valid_vwap_rate"].isna().all()
+    assert feat_df.loc[0:2, "last_valid_max_rate"].isna().all()
+    assert feat_df.loc[0:2, "days_since_last_trade"].isna().all()
+
+    # First trade at index 3 sets days_since_last_trade == 0.0
+    assert feat_df.loc[3, "days_since_last_trade"] == 0.0
+    assert feat_df.loc[3, "last_valid_vwap_rate"] == pytest.approx(raw.loc[3, "vwap_rate"])
+
+    # Inside zero-trade stretch (20..44), days_since_last_trade increments monotonically
+    # Last trade before index 20 is index 18 (even)
+    assert feat_df.loc[20, "days_since_last_trade"] == 2.0
+    assert feat_df.loc[25, "days_since_last_trade"] == 7.0
+    assert feat_df.loc[25, "last_valid_vwap_rate"] == pytest.approx(raw.loc[18, "vwap_rate"])
+
+    # Exact spot-check for 5d features at index 10
+    idx = 10
+    expected_ret_log_5d = math.log(raw.loc[idx, "close"] / raw.loc[idx - 5, "close"])
+    assert feat_df.loc[idx, "ret_log_5d"] == pytest.approx(expected_ret_log_5d)
+
+    expected_margin_chg_5d = (
+        raw.loc[idx, "margin_balance"] - raw.loc[idx - 5, "margin_balance"]
+    ) / raw.loc[idx - 5, "margin_balance"]
+    assert feat_df.loc[idx, "margin_bal_chg_5d"] == pytest.approx(expected_margin_chg_5d)
+
+    expected_mkt_chg_5d = (
+        raw.loc[idx, "market_margin_balance_bn"]
+        - raw.loc[idx - 5, "market_margin_balance_bn"]
+    ) / raw.loc[idx - 5, "market_margin_balance_bn"]
+    assert feat_df.loc[idx, "market_margin_chg_5d"] == pytest.approx(expected_mkt_chg_5d)
+
+    expected_cum_shares_5d = float(raw.loc[idx - 4 : idx, "total_shares"].sum())
+    assert feat_df.loc[idx, "sbl_cum_shares_5d"] == pytest.approx(expected_cum_shares_5d)
+
+    # Longest lookback window (240d) must be populated at the end of a 260-day history
+    assert np.isfinite(feat_df.loc[255, "ret_log_240d"])
+    assert np.isfinite(feat_df.loc[255, "realized_vol_ann_240d"])
+    assert np.isfinite(feat_df.loc[255, "parkinson_vol_ann_240d"])
+    assert np.isfinite(feat_df.loc[255, "atr_pct_240d"])
+    assert np.isfinite(feat_df.loc[255, "margin_bal_chg_240d"])
+    assert np.isfinite(feat_df.loc[255, "market_margin_chg_240d"])
+
+    # Empty frame returns canonical feature columns
+    empty_out = build_symbol_features(raw.iloc[0:0], LOOKBACK_WINDOWS)
+    assert empty_out.empty
+    assert set(expected_cols).issubset(set(empty_out.columns))
+
+
+def test_batch_vs_single_symbol_feature_parity() -> None:
+    """Batch build_panel_features must be bit-identical to single-symbol build_symbol_features."""
+    trade_dates = _generate_trading_dates(date(2024, 6, 3), 130)
+    df_2330 = _make_symbol_frame("2330", trade_dates, base_close=900.0, base_rate=1.2)
+    df_0050 = _make_symbol_frame(
+        "0050", trade_dates, asset_type="ETF", base_close=180.0, base_rate=0.6
+    )
+    df_6488 = _make_symbol_frame(
+        "6488", trade_dates, market="TPEx", base_close=420.0, base_rate=3.4
+    )
+
+    # Shuffle input order to ensure sorting inside build_panel_features is deterministic
+    panel = (
+        pd.concat([df_6488, df_2330, df_0050], ignore_index=True)
+        .sample(frac=1.0, random_state=42)
+        .reset_index(drop=True)
+    )
+    panel_features = build_panel_features(panel, LOOKBACK_WINDOWS)
+
+    for sym, sym_raw in [("0050", df_0050), ("2330", df_2330), ("6488", df_6488)]:
+        online_features = build_symbol_features(sym_raw, LOOKBACK_WINDOWS)
+        batch_slice = (
+            panel_features.loc[panel_features["symbol"] == sym]
+            .reset_index(drop=True)
+        )
+        pd.testing.assert_frame_equal(
+            batch_slice,
+            online_features,
+            check_exact=True,
+        )
+
+
+def test_attach_horizon_targets_multi_horizon_and_nan_preservation() -> None:
+    """Verify 1/3/5/20d targets, exact VWAP/max, per-symbol isolation, and D-05 NaN preservation."""
+    trade_dates = _generate_trading_dates(date(2025, 1, 2), 70)
+    sym_a = _make_symbol_frame(
+        "2330",
+        trade_dates,
+        base_rate=2.0,
+        leading_no_trade_days=0,
+        zero_stretch=(15, 42),
+    )
+    sym_b = _make_symbol_frame(
+        "0050",
+        trade_dates,
+        asset_type="ETF",
+        base_rate=0.5,
+        leading_no_trade_days=0,
+        zero_stretch=(10, 40),
+    )
+    panel = pd.concat([sym_b, sym_a], ignore_index=True)
+
+    out = attach_horizon_targets(panel, HORIZONS)
+    expected_target_cols = list_target_columns(HORIZONS)
+    assert set(expected_target_cols).issubset(set(out.columns))
+
+    a_out = out.loc[out["symbol"] == "2330"].reset_index(drop=True)
+    b_out = out.loc[out["symbol"] == "0050"].reset_index(drop=True)
+    assert len(a_out) == 70
+    assert len(b_out) == 70
+
+    # Spot-check exact share-weighted VWAP and max_rate for H=3 at t=1 on 2330 (window indices 2, 3, 4)
+    win_a = sym_a.iloc[2:5]
+    expected_shares = float(win_a["total_shares"].sum())
+    expected_vwap = float((win_a["vwap_rate"] * win_a["total_shares"]).sum() / expected_shares)
+    expected_max = float(win_a["max_rate"].max())
+    assert a_out.loc[1, "target_has_fill_3"] == 1.0
+    assert a_out.loc[1, "target_total_shares_3"] == pytest.approx(expected_shares)
+    assert a_out.loc[1, "target_vwap_rate_3"] == pytest.approx(expected_vwap)
+    assert a_out.loc[1, "target_max_rate_3"] == pytest.approx(expected_max)
+
+    # Verify D-05 zero-fill NaN preservation and trailing NaN horizons for every symbol & H
+    for sym_df in (a_out, b_out):
+        for h in HORIZONS:
+            fill_col = f"target_has_fill_{h}"
+            max_col = f"target_max_rate_{h}"
+            vwap_col = f"target_vwap_rate_{h}"
+            shares_col = f"target_total_shares_{h}"
+
+            # Trailing H rows must all be NaN (incomplete future horizon)
+            tail = sym_df.iloc[-h:]
+            assert tail[fill_col].isna().all()
+            assert tail[max_col].isna().all()
+            assert tail[vwap_col].isna().all()
+            assert tail[shares_col].isna().all()
+
+            # Zero-fill windows: target_has_fill == 0, total_shares == 0, rates strictly NaN
+            zero_rows = sym_df.loc[sym_df[fill_col] == 0.0]
+            filled_rows = sym_df.loc[sym_df[fill_col] == 1.0]
+            assert len(zero_rows) > 0, f"Expected zero-fill windows for H={h}"
+            assert len(filled_rows) > 0, f"Expected filled windows for H={h}"
+            assert zero_rows[max_col].isna().all()
+            assert zero_rows[vwap_col].isna().all()
+            assert (zero_rows[shares_col] == 0.0).all()
+            assert (sym_df[max_col] == 0.0).sum() == 0
+            assert (sym_df[vwap_col] == 0.0).sum() == 0
+            assert filled_rows[max_col].notna().all()
+            assert filled_rows[vwap_col].notna().all()
+            assert (filled_rows[shares_col] > 0.0).all()
+
+    # Empty DataFrame handling
+    empty_out = attach_horizon_targets(panel.iloc[0:0], HORIZONS)
+    assert empty_out.empty
+    assert set(expected_target_cols).issubset(set(empty_out.columns))
