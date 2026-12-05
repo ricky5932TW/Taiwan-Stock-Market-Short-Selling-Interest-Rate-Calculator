@@ -495,3 +495,334 @@ def test_concurrent_backfill_market_data_atomic_cache_and_ledger(
         assert ledger.is_completed(f"ohlcv:{sym}")
         assert ledger.is_completed(f"margin:{sym}")
     assert ledger.is_completed("market_margin")
+
+
+def test_quality_gate_validate_sbl_records_flags_outliers_without_mutating(
+    tmp_path: Path,
+) -> None:
+    from sbl_calc.data.quality_gate import validate_sbl_records
+
+    cfg = PipelineConfig(
+        raw_cache_dir=tmp_path / "raw",
+        processed_dir=tmp_path / "processed",
+    )
+    cache_file = tmp_path / "raw" / "sbl" / "twse" / "2024-05-02.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text("{}", encoding="utf-8")
+
+    sbl_df = pd.DataFrame(
+        [
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "2330",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 2.5,
+                "max_rate": 3.0,
+                "min_rate": 2.0,
+                "median_rate": 2.5,
+                "p75_rate": 2.75,
+                "p90_rate": 2.9,
+                "total_shares": 10_000,
+                "trade_count": 2,
+                "source_cache_path": str(cache_file),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "2317",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 25.5,
+                "max_rate": 25.5,
+                "min_rate": 25.5,
+                "median_rate": 25.5,
+                "p75_rate": 25.5,
+                "p90_rate": 25.5,
+                "total_shares": 5_000,
+                "trade_count": 1,
+                "source_cache_path": str(cache_file),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "0050",
+                "market": "TWSE",
+                "asset_type": "ETF",
+                "vwap_rate": 0.005,
+                "max_rate": 0.005,
+                "min_rate": 0.005,
+                "median_rate": 0.005,
+                "p75_rate": 0.005,
+                "p90_rate": 0.005,
+                "total_shares": 2_000,
+                "trade_count": 1,
+                "source_cache_path": str(cache_file),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "6488",
+                "market": "TPEx",
+                "asset_type": "stock",
+                "vwap_rate": 3.0,
+                "max_rate": 3.0,
+                "min_rate": 3.0,
+                "median_rate": 3.0,
+                "p75_rate": 3.0,
+                "p90_rate": 3.0,
+                "total_shares": 0,
+                "trade_count": 1,
+                "source_cache_path": str(cache_file),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "8069",
+                "market": "TPEx",
+                "asset_type": "stock",
+                "vwap_rate": float("nan"),
+                "max_rate": float("nan"),
+                "min_rate": float("nan"),
+                "median_rate": float("nan"),
+                "p75_rate": float("nan"),
+                "p90_rate": float("nan"),
+                "total_shares": 1_000,
+                "trade_count": 1,
+                "source_cache_path": str(cache_file),
+            },
+        ]
+    )
+
+    validated, audit = validate_sbl_records(sbl_df, cfg)
+    assert len(validated) == 3
+    assert audit["dropped_non_positive_shares"] == 1
+    assert audit["dropped_non_finite"] == 1
+    assert audit["out_of_bounds_rate_count"] == 2
+    assert audit["outlier_rate_count"] >= 2
+
+    # Extreme rate outliers are flagged and raw values are never silently overwritten
+    row_high = validated[validated["symbol"] == "2317"].iloc[0]
+    assert bool(row_high["is_rate_out_of_bounds"]) is True
+    assert bool(row_high["is_rate_outlier"]) is True
+    assert float(row_high["vwap_rate"]) == pytest.approx(25.5)
+
+    row_low = validated[validated["symbol"] == "0050"].iloc[0]
+    assert bool(row_low["is_rate_out_of_bounds"]) is True
+    assert bool(row_low["is_rate_outlier"]) is True
+    assert float(row_low["vwap_rate"]) == pytest.approx(0.005)
+
+    row_ok = validated[validated["symbol"] == "2330"].iloc[0]
+    assert bool(row_ok["is_rate_out_of_bounds"]) is False
+
+
+def test_quality_gate_trading_calendar_and_alignment() -> None:
+    from sbl_calc.data.quality_gate import (
+        align_to_trading_calendar,
+        build_taiwan_trading_calendar,
+    )
+
+    ohlcv_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "symbol": "2330", "open": 780.0, "high": 790.0, "low": 775.0, "close": 785.0, "volume": 10000},
+            {"trade_date": "2024-05-03", "symbol": "2330", "open": 786.0, "high": 795.0, "low": 782.0, "close": 792.0, "volume": 12000},
+        ]
+    )
+    calendar = build_taiwan_trading_calendar(ohlcv_df, market_index_dates=["2024-05-02", "2024-05-03"])
+    assert isinstance(calendar, pd.DatetimeIndex)
+    assert list(calendar.strftime("%Y-%m-%d")) == ["2024-05-02", "2024-05-03"]
+
+    sbl_daily_df = pd.DataFrame(
+        [
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "2330",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 2.1,
+                "max_rate": 2.5,
+                "min_rate": 1.8,
+                "median_rate": 2.1,
+                "p75_rate": 2.3,
+                "p90_rate": 2.4,
+                "total_shares": 15_000,
+                "trade_count": 3,
+                "has_rate_outlier": False,
+                "is_rate_outlier": False,
+                "is_rate_out_of_bounds": False,
+                "source_cache_path": "data/raw/sbl/twse/2024-05-02.json",
+            },
+            # Non-trading weekend date must be rejected/excluded from aligned panel
+            {
+                "trade_date": "2024-05-04",
+                "symbol": "2330",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 9.9,
+                "max_rate": 9.9,
+                "min_rate": 9.9,
+                "median_rate": 9.9,
+                "p75_rate": 9.9,
+                "p90_rate": 9.9,
+                "total_shares": 1_000,
+                "trade_count": 1,
+                "has_rate_outlier": False,
+                "is_rate_outlier": False,
+                "is_rate_out_of_bounds": False,
+                "source_cache_path": "data/raw/sbl/twse/2024-05-04.json",
+            },
+        ]
+    )
+    margin_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "symbol": "2330", "margin_balance": 1000.0, "short_sale_balance": 50.0, "data_source": "finmind"},
+            {"trade_date": "2024-05-04", "symbol": "2330", "margin_balance": 9999.0, "short_sale_balance": 99.0, "data_source": "finmind"},
+        ]
+    )
+    market_margin_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "market_margin_balance_bn": 2850.0, "data_source": "finmind"},
+            {"trade_date": "2024-05-03", "market_margin_balance_bn": 2860.0, "data_source": "finmind"},
+        ]
+    )
+
+    aligned = align_to_trading_calendar(
+        sbl_daily_df, ohlcv_df, margin_df, market_margin_df, calendar
+    )
+    assert list(aligned["trade_date"]) == ["2024-05-02", "2024-05-03"]
+    assert "2024-05-04" not in set(aligned["trade_date"])
+
+    # Zero-trade day 2024-05-03 must keep SBL rate as NaN (never fabricated as 0% or carried forward)
+    day2 = aligned[aligned["trade_date"] == "2024-05-03"].iloc[0]
+    assert pd.isna(day2["vwap_rate"])
+    assert pd.isna(day2["max_rate"])
+    assert float(day2["close"]) == pytest.approx(792.0)
+    assert float(day2["market_margin_balance_bn"]) == pytest.approx(2860.0)
+
+
+def test_quality_gate_run_traceability_and_report_json(tmp_path: Path) -> None:
+    import json
+
+    from sbl_calc.data.quality_gate import QualityGateResult, run_quality_gate
+
+    cfg = PipelineConfig(
+        raw_cache_dir=tmp_path / "raw",
+        processed_dir=tmp_path / "processed",
+    )
+    valid_cache = cfg.raw_cache_dir / "sbl" / "twse" / "2024-05-02.json"
+    valid_cache.parent.mkdir(parents=True, exist_ok=True)
+    valid_cache.write_text('{"stat": "OK"}', encoding="utf-8")
+    missing_cache = cfg.raw_cache_dir / "sbl" / "twse" / "does_not_exist.json"
+
+    sbl_daily_df = pd.DataFrame(
+        [
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "2330",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 2.2,
+                "max_rate": 2.5,
+                "min_rate": 2.0,
+                "median_rate": 2.2,
+                "p75_rate": 2.35,
+                "p90_rate": 2.45,
+                "total_shares": 20_000,
+                "trade_count": 4,
+                "has_rate_outlier": False,
+                "source_cache_path": str(valid_cache),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "2317",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 22.0,
+                "max_rate": 22.0,
+                "min_rate": 22.0,
+                "median_rate": 22.0,
+                "p75_rate": 22.0,
+                "p90_rate": 22.0,
+                "total_shares": 4_000,
+                "trade_count": 1,
+                "has_rate_outlier": True,
+                "source_cache_path": str(valid_cache),
+            },
+            {
+                "trade_date": "2024-05-02",
+                "symbol": "0050",
+                "market": "TWSE",
+                "asset_type": "ETF",
+                "vwap_rate": 1.0,
+                "max_rate": 1.0,
+                "min_rate": 1.0,
+                "median_rate": 1.0,
+                "p75_rate": 1.0,
+                "p90_rate": 1.0,
+                "total_shares": 3_000,
+                "trade_count": 1,
+                "has_rate_outlier": False,
+                "source_cache_path": str(missing_cache),
+            },
+            {
+                "trade_date": "2024-05-04",
+                "symbol": "2330",
+                "market": "TWSE",
+                "asset_type": "stock",
+                "vwap_rate": 2.0,
+                "max_rate": 2.0,
+                "min_rate": 2.0,
+                "median_rate": 2.0,
+                "p75_rate": 2.0,
+                "p90_rate": 2.0,
+                "total_shares": 1_000,
+                "trade_count": 1,
+                "has_rate_outlier": False,
+                "source_cache_path": str(valid_cache),
+            },
+        ]
+    )
+    ohlcv_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "symbol": "2330", "open": 780.0, "high": 790.0, "low": 775.0, "close": 785.0, "volume": 10000},
+            {"trade_date": "2024-05-03", "symbol": "2330", "open": 786.0, "high": 795.0, "low": 782.0, "close": 792.0, "volume": 12000},
+            {"trade_date": "2024-05-02", "symbol": "2317", "open": 150.0, "high": 155.0, "low": 148.0, "close": 154.0, "volume": 20000},
+        ]
+    )
+    margin_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "symbol": "2330", "margin_balance": 1000.0, "short_sale_balance": 50.0, "data_source": "finmind"},
+        ]
+    )
+    market_margin_df = pd.DataFrame(
+        [
+            {"trade_date": "2024-05-02", "market_margin_balance_bn": 2850.0, "data_source": "finmind"},
+            {"trade_date": "2024-05-03", "market_margin_balance_bn": 2860.0, "data_source": "finmind"},
+        ]
+    )
+
+    report_path = cfg.processed_dir / "data_quality_report.json"
+    result = run_quality_gate(
+        sbl_daily_df,
+        ohlcv_df,
+        margin_df,
+        market_margin_df,
+        cfg,
+        report_path,
+    )
+
+    assert isinstance(result, QualityGateResult)
+    assert result.report_path == report_path
+    assert report_path.exists()
+
+    # Untraceable row (0050) and non-trading-day row (2024-05-04) excluded; outlier (2317) retained & flagged
+    assert len(result.sbl_daily) == 2
+    assert set(result.sbl_daily["symbol"]) == {"2330", "2317"}
+    row_2317 = result.sbl_daily[result.sbl_daily["symbol"] == "2317"].iloc[0]
+    assert float(row_2317["vwap_rate"]) == pytest.approx(22.0)
+    assert bool(row_2317["is_rate_outlier"]) is True
+
+    disk_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert disk_report["traceability"]["pass_rate"] == pytest.approx(1.0)
+    assert disk_report["traceability"]["untraceable_dropped_count"] == 1
+    assert disk_report["anomalies"]["calendar_misaligned_sbl_rows"] == 1
+    assert disk_report["anomalies"]["outlier_rate_count"] >= 1
+    assert "missingness_pct" in disk_report
+    assert set(disk_report["missingness_pct"].keys()) >= {"sbl", "ohlcv", "stock_margin", "market_margin"}
+    assert "schema" in disk_report
