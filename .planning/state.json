@@ -1,0 +1,38 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "資料管線與特徵工程",
+      "status": "in_progress"
+    },
+    {
+      "number": "2",
+      "name": "監督式模型與多週期分位校準",
+      "status": "pending"
+    },
+    {
+      "number": "3",
+      "name": "雙向借券博弈與最佳利率演算法",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "雙重論證視覺化與撰文交接包",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "本地即時推論操作系統 v1",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (verify)",
+    "reason": "Phase 1 of 5 · 0% · ready to verify"
+  },
+  "updated_at": "2026-12-05T06:57:41.749Z"
+}
