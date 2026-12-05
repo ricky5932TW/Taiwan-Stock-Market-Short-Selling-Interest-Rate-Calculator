@@ -34,7 +34,9 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 TWSE_SBL_URL = "https://www.twse.com.tw/rwd/zh/lending/t13sa710"
-TPEX_SBL_URL = "https://www.tpex.org.tw/www/zh-tw/sbl/sblTrans"
+# DISABLED per Phase 1 gap closure decision: TPEx public SBL JSON endpoint is dead (returns HTTP 200 + HTML 404).
+# Use pre-existing CSV (t13sa710.csv) for SBL data instead. Re-enable when an alternate official TPEx source is available.
+# TPEX_SBL_URL = "https://www.tpex.org.tw/www/zh-tw/sbl/sblTrans"
 DEFAULT_TIMEOUT_SEC = 15.0
 SHARES_PER_LOT = 1000
 
@@ -518,55 +520,112 @@ def fetch_sbl_day_tpex(
     rate_max_pct: float = RATE_MAX_PCT,
     max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
 ) -> pd.DataFrame:
-    """Fetch one day of TPEx public SBL transactions with ROC date conversion and atomic caching.
+    """Fetch one day of TPEx public SBL transactions.
 
-    On ``UpstreamError`` after retries are exhausted this logs a WARNING with the URL, status
-    and a provenance string, then re-raises. It never silently returns an empty DataFrame -
-    the caller is responsible for recording provenance and deciding whether to abort.
+    DISABLED per Phase 1 gap closure decision: the public TPEx SBL JSON endpoint
+    returns HTTP 200 + HTML 404 for every known path (verified 2026-12-05).
+    Raises if called — callers should use load_sbl_from_csv with cfg.sbl_csv_path instead.
     """
-    norm_date = validate_date_key(trade_date)
-    norm_sym = validate_symbol_key(stock_no) if stock_no else None
-    cache_path = sbl_tpex_cache_path(Path(cache_dir), norm_date, norm_sym)
-
-    payload = read_json(cache_path)
-    if not isinstance(payload, dict):
-        roc_date = to_roc_date(norm_date)
-        params: dict[str, str] = {
-            "l": "zh-tw",
-            "d": roc_date,
-            "o": "json",
-        }
-        if norm_sym:
-            params["stkno"] = norm_sym
-        url = f"{TPEX_SBL_URL}?{urllib.parse.urlencode(params, safe='/')}"
-        try:
-            payload = _http_get_json_with_retry(
-                url,
-                timeout=timeout,
-                max_retries=max_retries,
-                delay_sec=delay_sec,
-                max_backoff_sec=max_backoff_sec,
-            )
-        except UpstreamError as exc:
-            _LOGGER.warning(
-                "TPEx SBL fetch failed for %s (status=%s, market=TPEx, date=%s, url=%s): %s",
-                norm_date,
-                getattr(exc, "status", "unknown"),
-                norm_date,
-                url,
-                exc,
-            )
-            raise
-        atomic_write_json(cache_path, payload)
-
-    return parse_tpex_sbl_payload(
-        payload,
-        norm_date,
-        str(cache_path),
-        stock_no=norm_sym,
-        rate_min_pct=rate_min_pct,
-        rate_max_pct=rate_max_pct,
+    raise RuntimeError(
+        "fetch_sbl_day_tpex is disabled: TPEx SBL public endpoint is dead "
+        "(HTTP 200 + HTML 404 for all known paths, verified 2026-12-05). "
+        "Use cfg.sbl_csv_path with load_sbl_from_csv instead."
     )
+
+
+def load_sbl_from_csv(
+    csv_path: Path | str,
+    *,
+    market: str = "CSV",
+    rate_min_pct: float = RATE_MIN_PCT,
+    rate_max_pct: float = RATE_MAX_PCT,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    symbols: list[str] | None = None,
+) -> pd.DataFrame:
+    """Load SBL transactions from the pre-existing CSV export (t13sa710.csv).
+
+    CSV schema (verified against t13sa710.csv):
+        成交日期 (ROC date, e.g. "110年01月04日"),
+        證券代號名稱 (e.g. "2330 台積電"),
+        交易方式 ("競價"/"議借"),
+        成交數量(交易單位) (lots),
+        成交費率 (rate pct),
+        成交日收盤價,
+        約定還券日期,
+        約定借券天數,
+        費率異動,
+
+    Returns canonical RAW_SBL_COLUMNS DataFrame with market="CSV".
+    Optionally filters by ISO date range and symbol set.
+    """
+    path = Path(csv_path)
+    if not path.is_file():
+        return pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
+
+    df = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+    if df.empty:
+        return pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
+
+    df.columns = [str(c).strip() for c in df.columns]
+
+    required = ["成交日期", "證券代號名稱", "成交數量(交易單位)", "成交費率"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        _LOGGER.warning("CSV SBL missing columns %s; available: %s", missing, list(df.columns))
+        return pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
+
+    sym_set = {str(s).strip().upper() for s in symbols} if symbols else None
+    records: list[dict[str, Any]] = []
+
+    for row in df.itertuples(index=False):
+        raw_date = str(getattr(row, "成交日期", "") or "").strip()
+        m = _ROC_DATE_RE.fullmatch(raw_date) or _ROC_SLASH_RE.fullmatch(raw_date)
+        if not m:
+            continue
+        norm_date = f"{int(m.group(1)) + 1911:04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+
+        if start_date and norm_date < start_date:
+            continue
+        if end_date and norm_date > end_date:
+            continue
+
+        sym_field = str(getattr(row, "證券代號名稱", "") or "").strip()
+        if not sym_field:
+            continue
+        symbol_token = sym_field.split()[0].strip().upper()
+        try:
+            symbol = validate_symbol_key(symbol_token)
+        except ValueError:
+            continue
+        if sym_set is not None and symbol not in sym_set:
+            continue
+
+        lots = _parse_number(getattr(row, "成交數量(交易單位)", None))
+        rate_pct = _parse_number(getattr(row, "成交費率", None))
+        if lots is None or lots <= 0 or rate_pct is None:
+            continue
+        shares = int(round(lots * SHARES_PER_LOT))
+        if shares <= 0:
+            continue
+
+        outlier = bool(rate_pct < rate_min_pct or rate_pct > rate_max_pct)
+        records.append(
+            {
+                "trade_date": norm_date,
+                "symbol": symbol,
+                "market": market,
+                "asset_type": classify_asset_type(symbol),
+                "rate_pct": float(rate_pct),
+                "shares": shares,
+                "rate_outlier_flag": outlier,
+                "source_cache_path": str(path),
+            }
+        )
+
+    if not records:
+        return pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
+    return pd.DataFrame.from_records(records, columns=list(RAW_SBL_COLUMNS))
 
 
 def aggregate_sbl_daily(raw_df: pd.DataFrame) -> pd.DataFrame:
@@ -644,10 +703,15 @@ def backfill_sbl_range(
     end_date: str,
     cfg: PipelineConfig,
     *,
-    markets: tuple[str, ...] = ("TWSE", "TPEx"),
+    markets: tuple[str, ...] = ("TWSE",),
     output_filename: str = "sbl_daily.parquet",
 ) -> pd.DataFrame:
-    """Resumable full-market TWSE + TPEx SBL backfill with checkpoint ledger and atomic Parquet output."""
+    """Resumable TWSE SBL backfill with checkpoint ledger and atomic Parquet output.
+
+    TPEx fetching is disabled per Phase 1 gap closure decision: the public TPEx SBL
+    JSON endpoint returns HTTP 200 + HTML 404 for every known path (verified 2026-12-05).
+    Use a pre-existing CSV (via cfg.sbl_csv_path / load_sbl_from_csv) instead.
+    """
     trade_dates = _iter_weekdays(start_date, end_date)
     ledger = CacheCheckpointLedger(cfg.raw_cache_dir / "sbl" / "checkpoint_ledger.json")
     frames: list[pd.DataFrame] = []
@@ -690,40 +754,14 @@ def backfill_sbl_range(
                 if not df_part.empty:
                     frames.append(df_part)
             elif market == "TPEx":
-                cache_path = sbl_tpex_cache_path(cfg.raw_cache_dir, trade_date)
-                key = f"TPEx:{trade_date}"
-                if ledger.is_completed(key):
-                    cached = read_json(cache_path)
-                    if isinstance(cached, dict):
-                        df_part = parse_tpex_sbl_payload(
-                            cached,
-                            trade_date,
-                            str(cache_path),
-                            rate_min_pct=cfg.rate_min_pct,
-                            rate_max_pct=cfg.rate_max_pct,
-                        )
-                        if not df_part.empty:
-                            frames.append(df_part)
-                    continue
-                try:
-                    df_part = fetch_sbl_day_tpex(
-                        trade_date,
-                        cfg.raw_cache_dir,
-                        delay_sec=cfg.request_delay_sec,
-                        max_retries=cfg.max_retries,
-                        rate_min_pct=cfg.rate_min_pct,
-                        rate_max_pct=cfg.rate_max_pct,
-                        max_backoff_sec=getattr(cfg, "max_backoff_sec", DEFAULT_MAX_BACKOFF_SEC),
-                    )
-                except Exception as exc:
-                    ledger.mark_failed(key, str(exc))
-                    raise
-                ledger.mark_completed(
-                    key,
-                    {"cache_path": str(cache_path), "rows": int(len(df_part))},
+                # DISABLED per Phase 1 gap closure: TPEx SBL public endpoint is dead.
+                # Skipping TPEx to avoid live API calls. Re-enable via an alternate official source.
+                _LOGGER.warning(
+                    "TPEx SBL market requested but TPEx fetch is disabled; "
+                    "use cfg.sbl_csv_path / load_sbl_from_csv instead (trade_date=%s)",
+                    trade_date,
                 )
-                if not df_part.empty:
-                    frames.append(df_part)
+                continue
             else:
                 raise ValueError(f"Unsupported market: {market!r}")
 

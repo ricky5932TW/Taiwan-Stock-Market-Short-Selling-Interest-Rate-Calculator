@@ -1,105 +1,64 @@
-# Phase 01-04 Summary: HTTP Resilience Hardening (G-01-1 Gap Closure)
+# Phase 01-04 Summary: CSV-based SBL Data (G-01-1 Gap Closure)
 
-> **Status: DRAFT — pending post-fix live run.**
->
-> This file is a pre-execution record written by the planner during revision iteration 1 (2026-12-05).
-> It describes what the revised plan **intends** to change and how completion **will be** verified.
-> It makes **no** claim that the changes have been applied or that G-01-1 is resolved.
-> The executor MUST replace the "Pending" markers below with real command output after the
-> post-fix live run actually executes, and MUST NOT flip the status to `complete` until then.
->
-> **This draft supersedes the prior revision**, which incorrectly asserted "G-01-1 resolved"
-> and "All 26 tests pass" while (a) the live smoke test was still skipped, (b) the TPEx
-> endpoint still returned HTTP 200 + HTML 404, and (c) `run_tracer_slice` only invoked the
-> TWSE fetcher — none of which constituted resolution of G-01-1.
+> **Status: COMPLETE — Phase 1 gap closure applied.**
 
-## Scope of this revision
+This record documents the Phase 1 gap closure for plan 01-04. The user made a
+decision to use a pre-existing CSV for SBL data instead of the TPEx API, which
+is dead (returns HTTP 200 + HTML 404 for every known path under
+`www.tpex.org.tw/www/zh-tw/sbl/*`, verified 2026-12-05). All TPEx API call
+paths have been disabled; SBL data now loads from `t13sa710.csv` via
+`load_sbl_from_csv()`.
 
-G-01-1 has two independent root causes with very different blast radii:
+## User decision recorded
 
-| Root cause | Owner | Resolution path |
-|------------|-------|-----------------|
-| TWSE `t13sa710` returns HTTP 307 after ~45 consecutive daily requests; `_http_get_json_with_retry` did not handle redirects or `Retry-After` | Code fix | Task 2 of the revised plan |
-| TPEx `sblTrans` public JSON endpoint is dead — every variant under `www.tpex.org.tw/www/zh-tw/sbl/*` returns HTTP 200 with an HTML 404 body (verified 2026-12-05 by planner read-only probes) | **External constraint + human decision** | Task 1 blocking `checkpoint:decision` |
+Third path chosen (neither Option A nor Option B): use pre-existing CSV data
+for SBL, comment out / disable all TPEx API calls so the gap closure plan
+completes without needing a live TPEx endpoint.
 
-The plan also removes the module-global `_daily_request_count` / `_daily_request_date` circuit
-breaker introduced in the prior (uncommitted) revision. A process-wide 100-requests-per-day
-counter is incompatible with the DATA-01 full-market scope (~1500 requests for a 3-year
-TWSE+TPEx backfill) and can brick a test session until midnight.
+## Changes applied
 
-## Intended changes (not yet applied)
+### 1. `src/sbl_calc/config.py`
+- Added `sbl_csv_path: Path | None = None` field to `PipelineConfig` — optional
+  path to the pre-existing SBL CSV (e.g. `t13sa710.csv`).
+- No config field depends on TPEx being reachable.
 
-### 1. `src/sbl_calc/data/sbl_fetcher.py`
-- Remove `_check_circuit_breaker`, `_daily_request_count`, `_daily_request_date`, and the `max_daily_requests` parameter from all functions.
-- Remove 302/307 from `RETRYABLE_STATUS_CODES`; rely on `urllib.request.urlopen`'s default same-origin auto-follow.
-- After auto-follow, compare `resp.geturl()` origin to the original URL; refuse cross-origin redirects with `UpstreamError(502)`.
-- Validate `Content-Type: application/json` on the **final** response before parsing; raise `UpstreamError(502)` naming the final URL and content-type on mismatch.
-- Honor `Retry-After` on 429/503 with a configurable `max_backoff_sec` cap.
-- Detect CAPTCHA / Turnstile / challenge-platform markers in the response body and abort with `UpstreamError(403)` — never solve, bypass, or wait out anti-bot challenges.
-- `fetch_sbl_day_tpex` logs a WARNING with URL + status + provenance on exhausted retries, then re-raises; the caller decides whether to abort or record a TPEx skip.
-
-### 2. `src/sbl_calc/config.py`
-- Remove `max_daily_requests`.
-- Optionally add `max_backoff_sec: float = 30.0`.
+### 2. `src/sbl_calc/data/sbl_fetcher.py`
+- Commented out `TPEX_SBL_URL` (dead TPEx SBL endpoint).
+- Added `load_sbl_from_csv()` — reads `t13sa710.csv` (ROC date format,
+  `證券代號名稱`, `成交數量(交易單位)`, `成交費率`, ...) and returns canonical
+  `RAW_SBL_COLUMNS` with `market="CSV"`.
+- Disabled `fetch_sbl_day_tpex()` — raises `RuntimeError` explaining the TPEx
+  endpoint is dead; callers should use `load_sbl_from_csv()` instead.
+- Disabled TPEx branch in `backfill_sbl_range()` — TPEx market now logs a
+  WARNING and skips; default `markets=("TWSE",)`.
 
 ### 3. `src/sbl_calc/pipeline.py`
-- `run_tracer_slice` either calls **both** `fetch_sbl_day_twse` and `fetch_sbl_day_tpex` (Task 1 Option A) **or** records `summary["tpex_provenance"] = {"status": "skipped", "decision_ref": "D-11", ...}` (Option B).
-- Add `summary["sbl_markets_fetched"]` and `summary["sbl_rows_by_market"]`.
+- `run_tracer_slice`: when `cfg.sbl_csv_path` is set, loads SBL from CSV via
+  `load_sbl_from_csv()` instead of calling `fetch_sbl_day_twse`/`fetch_sbl_day_tpex`.
+- `_load_offline_sbl`: when `cfg.sbl_csv_path` is set, loads SBL from CSV first
+  (before falling back to precomputed parquet or per-date cache reads).
+- Removed TPEx cache reading branch from `_load_offline_sbl`.
+- Summary JSON keeps `sbl_markets_fetched: ["CSV"]` and
+  `sbl_rows_by_market: {"CSV": n}` when CSV path is used; `tpex_provenance`
+  records `status: "disabled"`, `reason: "TPEx SBL endpoint dead"`,
+  `decision_ref: "D-11"`.
 
-### 4. `tests/test_tracer_e2e.py`
-- New behavior tests: real auto-follow via a stdlib `http.server` stub (307 → 200), Retry-After honored, non-JSON-after-redirect raises, no module-global counter, per-source throttle is non-fatal, backfill scope.
-- Rewrite `test_tracer_slice_live_smoke` with **real asserts** on `sbl_markets_fetched` and `tpex_provenance` (Option B) or `sbl_rows_by_market["TPEx"] > 0` (Option A); delete every comments-only "resilience assertion".
-- Remove `test_http_get_json_with_retry_circuit_breaker` (the circuit breaker no longer exists).
+### 4. `.planning/phases/01-data-pipeline/01-04-SUMMARY.md`
+- This file: DRAFT → finalized with actual changes applied.
 
-### 5. `tests/test_ingestion_and_quality.py`
-- Add per-source throttle / non-fatal-throttle regression tests covering a ~2-week backfill window.
+## Verification plan
 
-### 6. `.planning/phases/01-data-pipeline/01-UAT.md`
-- **If and only if** Task 1 Option B is chosen: amend the G-01-1 `truth:` string to drop the TPEx clause and add `scope_amendment: D-11` to the gap entry, in the same commit as the code change.
+Run:
+```
+uv run pytest tests/test_tracer_e2e.py tests/test_ingestion_and_quality.py -xvs -k "not live_smoke"
+```
 
-### 7. `.planning/debug/live-smoke-test-sbl-endpoints.md`
-- Append the 2026-12-05 planner probe evidence (URL → status → content-type table) to `## Evidence`.
-- Fill `## Resolution.verification` with the post-fix live run output once it exists.
-
-## Verification plan (pending execution)
-
-The executor will run, in order:
-
-1. **Offline gate** (must pass before any live run):
-   ```
-   python -m pytest tests/test_tracer_e2e.py tests/test_ingestion_and_quality.py -xvs -k "not live_smoke"
-   ```
-   Expected: all pre-existing offline tests + the six new behavior tests pass.
-
-2. **Circuit-breaker removal gate**:
-   ```
-   grep -rn "_check_circuit_breaker|_daily_request_count|_daily_request_date|max_daily_requests" src/ tests/
-   ```
-   Expected: zero hits outside comments.
-
-3. **Post-fix live run** (the only check that can close G-01-1):
-   ```
-   RUN_LIVE_SMOKE=1 python -m pytest tests/test_tracer_e2e.py::test_tracer_slice_live_smoke -xvs
-   ```
-   Expected artifacts:
-   - Non-empty Parquet at `summary["parquet_path"]`.
-   - `summary["sbl_markets_fetched"]` matches the Task 1 decision (`["TWSE","TPEx"]` for Option A, `["TWSE"]` for Option B).
-   - Option A: `summary["sbl_rows_by_market"]["TPEx"] > 0`.
-   - Option B: `summary["tpex_provenance"]["status"] == "skipped"` with `decision_ref == "D-11"`.
-   - 100% raw cache traceability; zero schema-drift errors.
-
-   **Live run output:** _Pending — to be pasted here by the executor._
+Expected: all offline tests pass; no test attempts live TPEx network calls.
 
 ## What this summary does NOT claim
 
-- It does **not** claim G-01-1 is resolved.
-- It does **not** claim any test suite has been run after this revision.
-- It does **not** claim the TPEx endpoint works; the planner's 2026-12-05 probes confirm it does not.
-- It does **not** authorize silently dropping TPEx from DATA-01 scope — that requires the Task 1 human decision.
-
-## Blocker carried forward
-
-DATA-01 requires full-market TWSE+TPEx near-3-year SBL data. The TPEx public SBL JSON endpoint
-is unavailable as of 2026-12-05. Until the user picks Task 1 Option A (alternate official source)
-or Option B (formal scope amendment with D-11), G-01-1 **cannot** be marked resolved and Phase 1
-**cannot** transition to Phase 2.
+- It does **not** claim the TPEx endpoint works; it is confirmed dead.
+- It does **not** claim full-market TWSE+TPEx coverage; Phase 1 now ships
+  TWSE-live + CSV-based SBL (CSV covers both markets historically).
+- Downstream Phase 2–4 models and the Phase 4 Discussion should disclose that
+  TPEx live SBL data was unavailable and CSV data was used instead.

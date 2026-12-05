@@ -44,6 +44,7 @@ from sbl_calc.data.sbl_fetcher import (
     aggregate_sbl_daily,
     backfill_sbl_range,
     fetch_sbl_day_twse,
+    load_sbl_from_csv,
     parse_tpex_sbl_payload,
     parse_twse_sbl_payload,
     sbl_tpex_cache_path,
@@ -235,21 +236,35 @@ def run_tracer_slice(
 
     trade_dates = bars_df["trade_date"].astype(str).tolist()
 
-    # 2. Fetch and aggregate TWSE public SBL daily transactions per trading day
+    # 2. Fetch and aggregate TWSE public SBL daily transactions per trading day.
+    # When cfg.sbl_csv_path is set, load from the pre-existing CSV instead of live API.
     raw_sbl_frames: list[pd.DataFrame] = []
-    for dt in trade_dates:
-        day_df = fetch_sbl_day_twse(
-            dt,
-            config.raw_cache_dir,
-            delay_sec=config.request_delay_sec,
-            stock_no=bare_sym,
-            max_retries=config.max_retries,
+    csv_path = getattr(config, "sbl_csv_path", None)
+    if csv_path:
+        raw_sbl_df = load_sbl_from_csv(
+            csv_path,
+            market="CSV",
+            start_date=norm_start,
+            end_date=norm_end,
+            symbols=[bare_sym],
             rate_min_pct=config.rate_min_pct,
             rate_max_pct=config.rate_max_pct,
-            max_backoff_sec=config.max_backoff_sec,
         )
-        if not day_df.empty:
-            raw_sbl_frames.append(day_df)
+        raw_sbl_frames = [raw_sbl_df] if not raw_sbl_df.empty else []
+    else:
+        for dt in trade_dates:
+            day_df = fetch_sbl_day_twse(
+                dt,
+                config.raw_cache_dir,
+                delay_sec=config.request_delay_sec,
+                stock_no=bare_sym,
+                max_retries=config.max_retries,
+                rate_min_pct=config.rate_min_pct,
+                rate_max_pct=config.rate_max_pct,
+                max_backoff_sec=config.max_backoff_sec,
+            )
+            if not day_df.empty:
+                raw_sbl_frames.append(day_df)
 
     raw_sbl_df = (
         pd.concat(raw_sbl_frames, ignore_index=True)
@@ -502,6 +517,18 @@ def _load_offline_sbl(
     cfg: PipelineConfig,
     symbols: list[str] | None,
 ) -> pd.DataFrame:
+    csv_path = getattr(cfg, "sbl_csv_path", None)
+    if csv_path and Path(csv_path).is_file():
+        return load_sbl_from_csv(
+            csv_path,
+            market="CSV",
+            start_date=start_date,
+            end_date=end_date,
+            symbols=symbols,
+            rate_min_pct=cfg.rate_min_pct,
+            rate_max_pct=cfg.rate_max_pct,
+        )
+
     precomputed = cfg.processed_dir / "sbl_daily.parquet"
     if precomputed.is_file():
         df = pd.read_parquet(precomputed)
@@ -528,19 +555,7 @@ def _load_offline_sbl(
             )
             if not part.empty:
                 frames.append(part)
-
-        tpex_path = sbl_tpex_cache_path(cfg.raw_cache_dir, trade_date)
-        tpex_payload = read_json(tpex_path)
-        if isinstance(tpex_payload, dict):
-            part = parse_tpex_sbl_payload(
-                tpex_payload,
-                trade_date,
-                str(tpex_path),
-                rate_min_pct=cfg.rate_min_pct,
-                rate_max_pct=cfg.rate_max_pct,
-            )
-            if not part.empty:
-                frames.append(part)
+        # TPEx reading disabled: TPEx SBL public endpoint is dead; use cfg.sbl_csv_path instead.
 
     combined = (
         pd.concat(frames, ignore_index=True)

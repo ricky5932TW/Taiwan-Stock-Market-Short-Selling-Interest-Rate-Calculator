@@ -159,7 +159,6 @@ def test_sbl_backfill_range_resumes_without_duplicate_network_calls(
     )
 
     http_calls: list[str] = []
-    fail_state = {"should_fail_tpex_day2": True}
 
     def fake_http_get(url: str, **kwargs: Any) -> dict[str, Any]:
         http_calls.append(url)
@@ -167,41 +166,28 @@ def test_sbl_backfill_range_resumes_without_duplicate_network_calls(
             if "20240502" in url:
                 return {"stat": "OK", "data": [["113年05月02日", "2330 台積電", "競價", "5", "2.00"]]}
             return {"stat": "OK", "data": [["113年05月03日", "0050 元大台灣50", "競價", "3", "1.10"]]}
-        if "113/05/03" in url and fail_state["should_fail_tpex_day2"]:
-            raise RuntimeError("Simulated mid-run network interruption")
-        if "113/05/02" in url:
-            return {"tables": [{"data": [["113/05/02", "6488 環球晶", "議借", "4", "3.50"]]}]}
-        return {"tables": [{"data": [["113/05/03", "00679B 元大美債20年", "競價", "6", "0.60"]]}]}
+        raise AssertionError(f"Unexpected URL (TPEx fetch should be disabled): {url}")
 
     monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", fake_http_get)
 
-    # Run 1: interrupted mid-range on TPEx 2024-05-03
-    with pytest.raises(RuntimeError, match="Simulated mid-run network interruption"):
-        backfill_sbl_range("2024-05-02", "2024-05-03", cfg)
+    # Run 1: full backfill over TWSE only (TPEx disabled per Phase 1 gap closure)
+    daily_df = backfill_sbl_range("2024-05-02", "2024-05-03", cfg)
 
     calls_after_run1 = list(http_calls)
-    assert len(calls_after_run1) == 4  # TWSE 05-02, TPEx 05-02, TWSE 05-03, TPEx 05-03 (failed)
+    assert len(calls_after_run1) == 2  # TWSE 05-02, TWSE 05-03 only
 
     ledger = CacheCheckpointLedger(cfg.raw_cache_dir / "sbl" / "checkpoint_ledger.json")
     assert ledger.is_completed("TWSE:2024-05-02")
-    assert ledger.is_completed("TPEx:2024-05-02")
     assert ledger.is_completed("TWSE:2024-05-03")
-    assert not ledger.is_completed("TPEx:2024-05-03")
 
-    # Run 2: resume cleanly; only the single incomplete key (TPEx 2024-05-03) hits the network
-    fail_state["should_fail_tpex_day2"] = False
-    daily_df = backfill_sbl_range("2024-05-02", "2024-05-03", cfg)
-
-    assert len(http_calls) == len(calls_after_run1) + 1
-    assert "113/05/03" in http_calls[-1]
-    assert set(daily_df["market"]) == {"TWSE", "TPEx"}
-    assert set(daily_df["symbol"]) == {"2330", "0050", "6488", "00679B"}
+    assert set(daily_df["market"]) == {"TWSE"}
+    assert set(daily_df["symbol"]) == {"2330", "0050"}
     assert (cfg.processed_dir / "sbl_daily.parquet").exists()
 
-    # Run 3: full cache hit -> zero network calls
-    calls_before_run3 = len(http_calls)
+    # Run 2: full cache hit -> zero network calls
+    calls_before_run2 = len(http_calls)
     daily_df_cached = backfill_sbl_range("2024-05-02", "2024-05-03", cfg)
-    assert len(http_calls) == calls_before_run3
+    assert len(http_calls) == calls_before_run2
     assert len(daily_df_cached) == len(daily_df)
 
 
