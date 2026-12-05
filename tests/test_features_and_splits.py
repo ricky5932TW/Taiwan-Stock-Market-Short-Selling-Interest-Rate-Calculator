@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from sbl_calc.config import HORIZONS, LOOKBACK_WINDOWS
+from sbl_calc.config import HORIZONS, LOOKBACK_WINDOWS, PipelineConfig
 from sbl_calc.features.builder import (
     build_panel_features,
     build_symbol_features,
     list_feature_columns,
 )
+from sbl_calc.features.leakage_audit import LeakageAuditResult, run_leakage_audit
 from sbl_calc.features.targets import attach_horizon_targets, list_target_columns
+from sbl_calc.splits.walk_forward import (
+    WalkForwardFold,
+    generate_walk_forward_splits,
+    load_walk_forward_splits,
+    save_walk_forward_splits,
+)
 
 
 def _generate_trading_dates(start: date, count: int) -> list[str]:
@@ -271,3 +280,144 @@ def test_attach_horizon_targets_multi_horizon_and_nan_preservation() -> None:
     empty_out = attach_horizon_targets(panel.iloc[0:0], HORIZONS)
     assert empty_out.empty
     assert set(expected_target_cols).issubset(set(empty_out.columns))
+
+
+def test_leakage_audit_passes_clean_and_catches_lookahead() -> None:
+    """Verify future-perturbation invariance passes clean features and catches lookahead (D-07, T-01-07)."""
+    trade_dates = _generate_trading_dates(date(2025, 1, 2), 80)
+    panel = pd.concat(
+        [
+            _make_symbol_frame("2330", trade_dates, base_close=900.0, base_rate=1.8),
+            _make_symbol_frame("0050", trade_dates, asset_type="ETF", base_close=180.0, base_rate=0.7),
+        ],
+        ignore_index=True,
+    )
+    cfg = PipelineConfig()
+    feat_df = build_panel_features(panel, cfg.lookback_windows)
+    ft_df = attach_horizon_targets(feat_df, cfg.horizons)
+
+    clean_res = run_leakage_audit(panel, ft_df, cfg)
+    assert isinstance(clean_res, LeakageAuditResult)
+    assert clean_res.passed is True
+    assert len(clean_res.checked_cutoffs) > 0
+    assert clean_res.leaking_columns == []
+    assert all(count == 0 for count in clean_res.zero_fill_target_violations.values())
+
+    def _leaky_builder(df: pd.DataFrame, windows: tuple[int, ...]) -> pd.DataFrame:
+        out = build_symbol_features(df, windows)
+        out["leaky_next_close"] = pd.to_numeric(df["close"], errors="coerce").shift(-1)
+        return out
+
+    leaky_res = run_leakage_audit(panel, ft_df, cfg, feature_builder=_leaky_builder)
+    assert leaky_res.passed is False
+    assert "leaky_next_close" in leaky_res.leaking_columns
+
+
+def test_leakage_audit_catches_zero_fill_target_violation_and_global_scaling() -> None:
+    """Verify auditor flags D-05 zero-fill rate tampering and pre-split global scaling (D-05, D-07)."""
+    trade_dates = _generate_trading_dates(date(2025, 1, 2), 80)
+    panel = _make_symbol_frame("2330", trade_dates, leading_no_trade_days=0, zero_stretch=(15, 45))
+    cfg = PipelineConfig()
+    feat_df = build_panel_features(panel, cfg.lookback_windows)
+    ft_df = attach_horizon_targets(feat_df, cfg.horizons)
+
+    # Inject D-05 violation: set rate target to 0.0 on a zero-fill horizon row
+    bad_target_df = ft_df.copy()
+    zero_fill_idx = bad_target_df.index[bad_target_df["target_has_fill_1"] == 0.0][0]
+    bad_target_df.loc[zero_fill_idx, "target_max_rate_1"] = 0.0
+    target_res = run_leakage_audit(panel, bad_target_df, cfg)
+    assert target_res.passed is False
+    assert target_res.zero_fill_target_violations["1d"] == 1
+
+    # Inject pre-split global scaling violation on a canonical feature column
+    bad_scale_df = ft_df.copy()
+    bad_scale_df["ret_log_5d"] = bad_scale_df["ret_log_5d"] - bad_scale_df["ret_log_5d"].mean()
+    scale_res = run_leakage_audit(panel, bad_scale_df, cfg)
+    assert scale_res.passed is False
+    assert "ret_log_5d" in scale_res.leaking_columns
+
+
+def test_walk_forward_splits_expanding_rolling_and_embargo_enforcement() -> None:
+    """Verify expanding/rolling Walk-Forward splits and strict embargo >= 20d gap (D-09, T-01-08)."""
+    trade_dates = _generate_trading_dates(date(2023, 1, 3), 500)
+    date_to_pos = {d: i for i, d in enumerate(trade_dates)}
+
+    exp_folds = generate_walk_forward_splits(
+        trade_dates,
+        mode="expanding",
+        initial_train_days=252,
+        val_days=60,
+        step_days=60,
+        embargo_days=20,
+        max_horizon=20,
+    )
+    assert exp_folds == generate_walk_forward_splits(
+        trade_dates,
+        mode="expanding",
+        initial_train_days=252,
+        val_days=60,
+        step_days=60,
+        embargo_days=20,
+        max_horizon=20,
+    )
+    assert len(exp_folds) >= 3
+    for idx, fold in enumerate(exp_folds):
+        assert isinstance(fold, WalkForwardFold)
+        assert fold.fold_id == idx
+        assert fold.mode == "expanding"
+        assert fold.train_start == trade_dates[0]
+        assert fold.embargo_days == 20
+        assert fold.val_days == 60
+        train_end_pos = date_to_pos[fold.train_end]
+        emb_start_pos = date_to_pos[fold.embargo_start]
+        emb_end_pos = date_to_pos[fold.embargo_end]
+        val_start_pos = date_to_pos[fold.val_start]
+        val_end_pos = date_to_pos[fold.val_end]
+        assert emb_start_pos == train_end_pos + 1
+        assert emb_end_pos == train_end_pos + 20
+        assert val_start_pos - train_end_pos > 20
+        assert val_end_pos - val_start_pos + 1 == 60
+    assert exp_folds[1].train_days > exp_folds[0].train_days
+
+    roll_folds = generate_walk_forward_splits(
+        trade_dates,
+        mode="rolling",
+        initial_train_days=252,
+        rolling_train_days=180,
+        val_days=60,
+        step_days=60,
+        embargo_days=20,
+        max_horizon=20,
+    )
+    assert len(roll_folds) >= 3
+    for fold in roll_folds:
+        assert fold.mode == "rolling"
+        assert fold.train_days == 180
+        assert date_to_pos[fold.val_start] - date_to_pos[fold.train_end] > 20
+    assert roll_folds[1].train_start > roll_folds[0].train_start
+
+    with pytest.raises(ValueError, match="embargo_days"):
+        generate_walk_forward_splits(trade_dates, embargo_days=19, max_horizon=20)
+
+    with pytest.raises(ValueError, match="Unsupported split mode"):
+        generate_walk_forward_splits(trade_dates, mode="random")
+
+
+def test_walk_forward_splits_save_and_load_roundtrip(tmp_path: Path) -> None:
+    """Verify atomic JSON persistence and round-trip loading of Walk-Forward splits (D-09, D-10)."""
+    trade_dates = _generate_trading_dates(date(2023, 1, 3), 420)
+    folds = generate_walk_forward_splits(trade_dates, mode="expanding", embargo_days=20)
+    out_path = tmp_path / "splits" / "walk_forward_splits.json"
+
+    written = save_walk_forward_splits(folds, out_path, metadata={"source": "unit_test"})
+    assert written == out_path
+    assert out_path.exists()
+    assert list(out_path.parent.glob("*.tmp")) == []
+
+    raw = json.loads(out_path.read_text(encoding="utf-8"))
+    assert raw["schema_version"] == 1
+    assert raw["fold_count"] == len(folds)
+    assert raw["metadata"] == {"source": "unit_test"}
+
+    reloaded = load_walk_forward_splits(out_path)
+    assert reloaded == folds
