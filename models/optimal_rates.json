@@ -1,0 +1,106 @@
+{
+  "1": {
+    "optimal_rate": {
+      "r_star": 20.0,
+      "expected_return_max": 7.635024
+    },
+    "strategies": {
+      "conservative": {
+        "quantile": 0.1,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.635024
+      },
+      "balanced": {
+        "quantile": 0.5,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.635024
+      },
+      "aggressive": {
+        "quantile": 0.9,
+        "r_recommended": 0.01,
+        "expected_fill_rate": 0.499766,
+        "expected_return": -0.002939
+      }
+    }
+  },
+  "3": {
+    "optimal_rate": {
+      "r_star": 20.0,
+      "expected_return_max": 7.619153
+    },
+    "strategies": {
+      "conservative": {
+        "quantile": 0.1,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.619153
+      },
+      "balanced": {
+        "quantile": 0.5,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.619153
+      },
+      "aggressive": {
+        "quantile": 0.9,
+        "r_recommended": 2.7267,
+        "expected_fill_rate": 0.504436,
+        "expected_return": 1.351654
+      }
+    }
+  },
+  "5": {
+    "optimal_rate": {
+      "r_star": 20.0,
+      "expected_return_max": 7.60328
+    },
+    "strategies": {
+      "conservative": {
+        "quantile": 0.1,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.60328
+      },
+      "balanced": {
+        "quantile": 0.5,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.60328
+      },
+      "aggressive": {
+        "quantile": 0.9,
+        "r_recommended": 2.751,
+        "expected_fill_rate": 0.504436,
+        "expected_return": 1.348014
+      }
+    }
+  },
+  "20": {
+    "optimal_rate": {
+      "r_star": 20.0,
+      "expected_return_max": 7.484232
+    },
+    "strategies": {
+      "conservative": {
+        "quantile": 0.1,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.484232
+      },
+      "balanced": {
+        "quantile": 0.5,
+        "r_recommended": 20.0,
+        "expected_fill_rate": 0.382148,
+        "expected_return": 7.484232
+      },
+      "aggressive": {
+        "quantile": 0.9,
+        "r_recommended": 2.7511,
+        "expected_fill_rate": 0.504436,
+        "expected_return": 1.229045
+      }
+    }
+  }
+}
