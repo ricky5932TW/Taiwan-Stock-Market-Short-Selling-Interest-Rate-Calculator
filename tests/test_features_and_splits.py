@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from sbl_calc.cache import atomic_write_parquet
 from sbl_calc.config import HORIZONS, LOOKBACK_WINDOWS, PipelineConfig
 from sbl_calc.features.builder import (
     build_panel_features,
@@ -19,6 +22,12 @@ from sbl_calc.features.builder import (
 )
 from sbl_calc.features.leakage_audit import LeakageAuditResult, run_leakage_audit
 from sbl_calc.features.targets import attach_horizon_targets, list_target_columns
+from sbl_calc.pipeline import (
+    build_arg_parser,
+    compute_liquidity_eda_summary,
+    main as pipeline_main,
+    run_full_pipeline,
+)
 from sbl_calc.splits.walk_forward import (
     WalkForwardFold,
     generate_walk_forward_splits,
@@ -421,3 +430,234 @@ def test_walk_forward_splits_save_and_load_roundtrip(tmp_path: Path) -> None:
 
     reloaded = load_walk_forward_splits(out_path)
     assert reloaded == folds
+
+
+def test_compute_liquidity_eda_summary_empirical_tiers() -> None:
+    """Verify empirical 60-day SBL active-day quantiles by market/asset_type and data-driven tiers."""
+    trade_dates = _generate_trading_dates(date(2024, 1, 2), 70)
+    specs = [
+        ("2330", "TWSE", "stock", 58),
+        ("0050", "TWSE", "ETF", 50),
+        ("6488", "TPEx", "stock", 30),
+        ("00679B", "TPEx", "ETF", 22),
+        ("2454", "TWSE", "stock", 8),
+        ("5347", "TPEx", "stock", 2),
+    ]
+    rows: list[dict[str, object]] = []
+    for sym, mkt, atype, active_days in specs:
+        for idx, dt in enumerate(trade_dates):
+            # Place active days in the trailing 60-day window (indices 10..69)
+            has_trade = 1 if (idx >= 70 - active_days) else 0
+            rows.append(
+                {
+                    "trade_date": dt,
+                    "symbol": sym,
+                    "market": mkt,
+                    "asset_type": atype,
+                    "sbl_has_trade": has_trade,
+                }
+            )
+    feature_df = pd.DataFrame(rows)
+
+    summary = compute_liquidity_eda_summary(feature_df)
+    assert summary["window_days"] == 60
+    assert summary["symbol_count"] == 6
+    for q_key in ("p10", "p25", "p50", "p75", "p90"):
+        assert q_key in summary["overall"]
+        assert q_key in summary["by_market"]["TWSE"]
+        assert q_key in summary["by_market"]["TPEx"]
+        assert q_key in summary["by_asset_type"]["stock"]
+        assert q_key in summary["by_asset_type"]["ETF"]
+
+    assert summary["symbol_tiers"]["2330"] == "active"
+    assert summary["symbol_tiers"]["0050"] == "active"
+    assert summary["symbol_tiers"]["6488"] == "moderate"
+    assert summary["symbol_tiers"]["00679B"] == "moderate"
+    assert summary["symbol_tiers"]["2454"] == "illiquid"
+    assert summary["symbol_tiers"]["5347"] == "illiquid"
+    assert sum(summary["tier_counts"].values()) == 6
+
+
+def _seed_offline_pipeline_cache(
+    tmp_path: Path, trade_dates: list[str]
+) -> PipelineConfig:
+    raw_dir = tmp_path / "raw"
+    proc_dir = tmp_path / "processed"
+    cfg = PipelineConfig(
+        raw_cache_dir=raw_dir,
+        processed_dir=proc_dir,
+        embargo_days=20,
+    )
+    dummy_cache = raw_dir / "sbl" / "twse" / "seed.json"
+    dummy_cache.parent.mkdir(parents=True, exist_ok=True)
+    dummy_cache.write_text("{}", encoding="utf-8")
+
+    sym_frames = [
+        _make_symbol_frame("2330", trade_dates, market="TWSE", asset_type="stock", base_close=900.0, base_rate=1.8),
+        _make_symbol_frame("0050", trade_dates, market="TWSE", asset_type="ETF", base_close=180.0, base_rate=0.7),
+        _make_symbol_frame("6488", trade_dates, market="TPEx", asset_type="stock", base_close=420.0, base_rate=3.1),
+    ]
+    panel = pd.concat(sym_frames, ignore_index=True)
+
+    sbl_only = panel[panel["trade_count"] > 0][
+        ["trade_date", "symbol", "market", "asset_type", "vwap_rate", "max_rate", "total_shares", "trade_count"]
+    ].copy()
+    sbl_only["min_rate"] = sbl_only["vwap_rate"] - 0.1
+    sbl_only["median_rate"] = sbl_only["vwap_rate"]
+    sbl_only["p75_rate"] = sbl_only["vwap_rate"] + 0.1
+    sbl_only["p90_rate"] = sbl_only["max_rate"]
+    sbl_only["has_rate_outlier"] = False
+    sbl_only["source_cache_path"] = str(dummy_cache)
+    atomic_write_parquet(proc_dir / "sbl_daily.parquet", sbl_only)
+
+    ohlcv = panel[["trade_date", "symbol", "open", "high", "low", "close", "volume"]].copy()
+    atomic_write_parquet(proc_dir / "ohlcv.parquet", ohlcv)
+
+    stock_margin = panel[["trade_date", "symbol", "margin_balance"]].copy()
+    stock_margin["short_sale_balance"] = 500.0
+    stock_margin["data_source"] = "finmind"
+    atomic_write_parquet(proc_dir / "stock_margin.parquet", stock_margin)
+
+    market_margin = (
+        panel[["trade_date", "market_margin_balance_bn"]]
+        .drop_duplicates(subset=["trade_date"])
+        .reset_index(drop=True)
+    )
+    market_margin["data_source"] = "finmind"
+    atomic_write_parquet(proc_dir / "market_margin.parquet", market_margin)
+    return cfg
+
+
+def test_run_full_pipeline_offline_end_to_end_and_leakage_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify full offline pipeline materializes all Parquet/JSON artifacts and aborts on leakage failure."""
+    trade_dates = _generate_trading_dates(date(2024, 1, 2), 120)
+    cfg = _seed_offline_pipeline_cache(tmp_path, trade_dates)
+
+    summary = run_full_pipeline(
+        trade_dates[0],
+        trade_dates[-1],
+        cfg,
+        split_mode="expanding",
+        offline_cache_only=True,
+        initial_train_days=60,
+        val_days=20,
+        step_days=20,
+    )
+
+    assert summary["leakage_audit_passed"] is True
+    assert summary["row_counts"]["symbols"] == 3
+    assert summary["row_counts"]["walk_forward_folds"] >= 2
+
+    expected_files = (
+        "sbl_daily_clean.parquet",
+        "features_targets.parquet",
+        "walk_forward_splits.json",
+        "data_quality_report.json",
+        "leakage_audit_report.json",
+        "liquidity_eda_summary.json",
+        "dataset_schema_summary.json",
+    )
+    for fname in expected_files:
+        assert (cfg.processed_dir / fname).is_file(), f"Missing artifact: {fname}"
+
+    ft_df = pd.read_parquet(cfg.processed_dir / "features_targets.parquet")
+    assert set(list_feature_columns(cfg.lookback_windows)).issubset(set(ft_df.columns))
+    assert set(list_target_columns(cfg.horizons)).issubset(set(ft_df.columns))
+
+    folds = load_walk_forward_splits(cfg.processed_dir / "walk_forward_splits.json")
+    assert len(folds) == summary["row_counts"]["walk_forward_folds"]
+
+    # Verify pipeline aborts and refuses to write features_targets.parquet when leakage audit fails
+    fail_dir = tmp_path / "fail_case"
+    fail_cfg = _seed_offline_pipeline_cache(fail_dir, trade_dates)
+
+    def _failing_audit(*_args: object, **_kwargs: object) -> LeakageAuditResult:
+        return LeakageAuditResult(
+            passed=False,
+            checked_cutoffs=[trade_dates[40]],
+            leaking_columns=["synthetic_leak"],
+            zero_fill_target_violations={"1d": 0},
+            details={"reason": "injected failure"},
+        )
+
+    monkeypatch.setattr("sbl_calc.pipeline.run_leakage_audit", _failing_audit)
+    with pytest.raises(RuntimeError, match="Zero-leakage audit failed"):
+        run_full_pipeline(
+            trade_dates[0],
+            trade_dates[-1],
+            fail_cfg,
+            offline_cache_only=True,
+            initial_train_days=60,
+            val_days=20,
+            step_days=20,
+        )
+    assert (fail_cfg.processed_dir / "leakage_audit_report.json").is_file()
+    assert not (fail_cfg.processed_dir / "features_targets.parquet").exists()
+
+    # CLI main() must return non-zero when leakage audit fails
+    rc = pipeline_main(
+        [
+            "--start-date",
+            trade_dates[0],
+            "--end-date",
+            trade_dates[-1],
+            "--offline-cache-only",
+            "--raw-cache-dir",
+            str(fail_cfg.raw_cache_dir),
+            "--output-dir",
+            str(fail_cfg.processed_dir),
+        ]
+    )
+    assert rc != 0
+
+
+def test_pipeline_cli_help_and_arg_parser() -> None:
+    """Verify python -m sbl_calc.pipeline --help exits 0 and exposes all documented flags."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "sbl_calc.pipeline", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    for flag in (
+        "--start-date",
+        "--end-date",
+        "--split-mode",
+        "--rolling-train-days",
+        "--embargo-days",
+        "--symbols",
+        "--offline-cache-only",
+        "--output-dir",
+    ):
+        assert flag in proc.stdout
+
+    parser = build_arg_parser()
+    parsed = parser.parse_args(
+        [
+            "--start-date",
+            "2024-01-02",
+            "--end-date",
+            "2024-12-31",
+            "--split-mode",
+            "rolling",
+            "--rolling-train-days",
+            "180",
+            "--embargo-days",
+            "25",
+            "--symbols",
+            "2330",
+            "0050",
+            "--offline-cache-only",
+            "--output-dir",
+            "out_dir",
+        ]
+    )
+    assert parsed.split_mode == "rolling"
+    assert parsed.rolling_train_days == 180
+    assert parsed.embargo_days == 25
+    assert parsed.symbols == ["2330", "0050"]
+    assert parsed.offline_cache_only is True
+
