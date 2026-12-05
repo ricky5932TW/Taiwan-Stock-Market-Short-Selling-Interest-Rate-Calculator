@@ -83,7 +83,7 @@ class FillProbabilityPipeline:
     def predict(
         self,
         r: float,
-        features: np.ndarray | pd.DataFrame,
+        features: np.ndarray | pd.DataFrame | None,
         *,
         H: int | None = None,
         enforce_monotone: bool = True,
@@ -94,8 +94,10 @@ class FillProbabilityPipeline:
         ----------
         r : float
             Lending rate (in percent, e.g. 5.0 means 5%).
-        features : array-like or DataFrame
-            Feature row(s). For batch, multiple rows.
+        features : array-like or DataFrame, or None
+            Feature row(s). If None, uses a zero feature vector of the model's
+            feature dimension (useful for standalone optimization where only the
+            rate-dependence matters).
         H : int, optional
             If given, return a single FillProbabilityResult for that horizon.
         enforce_monotone : bool
@@ -168,14 +170,25 @@ class FillProbabilityPipeline:
         return out
 
     def _prepare_features(
-        self, features: np.ndarray | pd.DataFrame
+        self, features: np.ndarray | pd.DataFrame | None
     ) -> np.ndarray:
+        n_features = self.model_bundle.get("n_features", 0)
+        rate_prepended = bool(self.model_bundle.get("rate_prepended", False))
+        # compute_fill_probability prepends r internally, so features should
+        # have n_features - 1 columns when rate is prepended.
+        feature_dim = n_features - 1 if rate_prepended else n_features
+        if features is None:
+            return np.zeros((1, max(feature_dim, 1)), dtype=float)
         if isinstance(features, pd.DataFrame):
             if self.feature_columns:
-                missing = [c for c in self.feature_columns if c not in features.columns]
+                # feature_columns includes "rate" as first column; strip it.
+                cols = self.feature_columns
+                if cols and cols[0] == "rate":
+                    cols = cols[1:]
+                missing = [c for c in cols if c not in features.columns]
                 if missing:
                     raise KeyError(f"Missing feature columns: {missing}")
-                X = features[self.feature_columns].to_numpy(dtype=float)
+                X = features[cols].to_numpy(dtype=float)
             else:
                 X = features.to_numpy(dtype=float)
         else:

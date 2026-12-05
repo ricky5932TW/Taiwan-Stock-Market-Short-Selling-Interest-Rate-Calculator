@@ -153,6 +153,7 @@ def train_hazard_rate_model(
     horizons: tuple[int, ...] = DEFAULT_HORIZONS,
     base_model: str = "logistic",
     rates: np.ndarray | None = None,
+    feature_columns: list[str] | None = None,
 ) -> dict[str, Any]:
     """Train per-horizon binary classifiers for hazard-rate decomposition.
 
@@ -203,7 +204,8 @@ def train_hazard_rate_model(
         clf.fit(X_arr[mask], y[mask])
         classifiers[key] = clf
 
-    feature_columns = list_feature_columns(LOOKBACK_WINDOWS)
+    if feature_columns is None:
+        feature_columns = list_feature_columns(LOOKBACK_WINDOWS)
     bundle: dict[str, Any] = {
         "schema_version": 1,
         "base_model": base_model,
