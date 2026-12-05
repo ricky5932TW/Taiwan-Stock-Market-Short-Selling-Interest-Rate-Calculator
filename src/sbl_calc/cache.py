@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,10 +35,19 @@ def validate_date_key(date_str: str) -> str:
     return cleaned
 
 
+def _normalize_resolved_path(path: Path) -> Path:
+    resolved = str(Path(path).resolve())
+    if resolved.startswith("\\\\?\\UNC\\"):
+        resolved = "\\\\" + resolved[8:]
+    elif resolved.startswith("\\\\?\\"):
+        resolved = resolved[4:]
+    return Path(resolved)
+
+
 def safe_cache_path(base_dir: Path, *parts: str) -> Path:
     """Resolve a cache path strictly beneath base_dir, preventing traversal."""
-    root = Path(base_dir).resolve()
-    target = root.joinpath(*parts).resolve()
+    root = _normalize_resolved_path(Path(base_dir))
+    target = _normalize_resolved_path(root.joinpath(*parts))
     if target != root and root not in target.parents:
         raise ValueError(f"Cache path escapes base directory: {target}")
     return target
@@ -45,6 +55,17 @@ def safe_cache_path(base_dir: Path, *parts: str) -> Path:
 
 def _sibling_tmp_path(path: Path) -> Path:
     return path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+
+
+def _atomic_replace(src: Path, dst: Path, retries: int = 10) -> None:
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(0.01 * (attempt + 1))
 
 
 def atomic_write_json(path: Path, payload: object) -> Path:
@@ -58,7 +79,7 @@ def atomic_write_json(path: Path, payload: object) -> Path:
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, target)
+        _atomic_replace(tmp_path, target)
     except BaseException:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -82,7 +103,7 @@ def atomic_write_parquet(path: Path, df: pd.DataFrame) -> Path:
     tmp_path = _sibling_tmp_path(target)
     try:
         df.to_parquet(tmp_path, engine="pyarrow", index=False)
-        os.replace(tmp_path, target)
+        _atomic_replace(tmp_path, target)
     except BaseException:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)

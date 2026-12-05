@@ -203,3 +203,295 @@ def test_sbl_backfill_range_resumes_without_duplicate_network_calls(
     daily_df_cached = backfill_sbl_range("2024-05-02", "2024-05-03", cfg)
     assert len(http_calls) == calls_before_run3
     assert len(daily_df_cached) == len(daily_df)
+
+
+def test_market_yahoo_hint_avoids_404_probe_and_caches_atomically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sbl_calc.data import market_fetcher
+    from sbl_calc.data.market_fetcher import fetch_yahoo_daily_bars
+
+    calls: list[str] = []
+
+    def fake_yahoo_http(url: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append(url)
+        assert "6488.TWO" in url
+        return {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {"gmtoffset": 28800},
+                        "timestamp": [1714608000, 1714694400],
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [500.0, 505.0],
+                                    "high": [510.0, 515.0],
+                                    "low": [495.0, 500.0],
+                                    "close": [504.0, 512.0],
+                                    "volume": [1200000, 1500000],
+                                }
+                            ]
+                        },
+                    }
+                ],
+                "error": None,
+            }
+        }
+
+    monkeypatch.setattr(market_fetcher, "_http_get_json_with_retry", fake_yahoo_http)
+    monkeypatch.setattr(market_fetcher, "_resolved_yahoo", {})
+
+    df = fetch_yahoo_daily_bars(
+        "6488",
+        tmp_path,
+        market="TPEx",
+        start_date="2024-05-02",
+        end_date="2024-05-03",
+        delay_sec=0.0,
+    )
+    assert len(calls) == 1
+    assert len(df) == 2
+    assert list(df["symbol"]) == ["6488", "6488"]
+    assert list(df["close"]) == [504.0, 512.0]
+
+    # Second call reads from disk cache with zero network calls
+    df_cached = fetch_yahoo_daily_bars(
+        "6488",
+        tmp_path,
+        market="TPEx",
+        start_date="2024-05-02",
+        end_date="2024-05-03",
+        delay_sec=0.0,
+    )
+    assert len(calls) == 1
+    assert len(df_cached) == 2
+
+
+def test_margin_fetch_with_fallback_and_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sbl_calc.data import market_fetcher
+    from sbl_calc.data.market_fetcher import fetch_margin_with_fallback
+    from sbl_calc.data.sbl_fetcher import UpstreamError
+
+    cfg = PipelineConfig(
+        raw_cache_dir=tmp_path / "raw",
+        processed_dir=tmp_path / "processed",
+        request_delay_sec=0.0,
+        max_retries=1,
+    )
+
+    finmind_urls: list[str] = []
+
+    def fake_http(url: str, **kwargs: Any) -> dict[str, Any]:
+        if "finmindtrade.com" in url:
+            finmind_urls.append(url)
+            if "data_id=2330" in url:
+                raise UpstreamError(429, "FinMind rate limit")
+            if "data_id=6488" in url:
+                return {"status": 200, "data": []}
+            return {
+                "status": 200,
+                "data": [
+                    {
+                        "date": "2024-05-02",
+                        "MarginPurchaseTodayBalance": 1200,
+                        "ShortSaleTodayBalance": 80,
+                    }
+                ],
+            }
+        if "twse.com.tw" in url:
+            return {
+                "stat": "OK",
+                "tables": [
+                    {
+                        "data": [
+                            [
+                                "2330",
+                                "台積電",
+                                "100",
+                                "50",
+                                "0",
+                                "15000",
+                                "15050",
+                                "100000",
+                                "10",
+                                "5",
+                                "0",
+                                "300",
+                                "305",
+                            ]
+                        ]
+                    }
+                ],
+            }
+        if "tpex.org.tw" in url:
+            return {
+                "tables": [
+                    {
+                        "data": [
+                            [
+                                "6488",
+                                "環球晶",
+                                "2000",
+                                "100",
+                                "50",
+                                "0",
+                                "2050",
+                                "0",
+                                "10000",
+                                "0",
+                                "120",
+                                "10",
+                                "5",
+                                "0",
+                                "125",
+                            ]
+                        ]
+                    }
+                ]
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(market_fetcher, "_http_get_json_with_retry", fake_http)
+
+    # 1. FinMind 429 -> TWSE fallback
+    df_twse = fetch_margin_with_fallback("2330", "TWSE", "2024-05-02", "2024-05-02", cfg)
+    assert not df_twse.empty
+    assert set(df_twse["data_source"]) == {"twse_fallback"}
+    assert float(df_twse["margin_balance"].iloc[0]) == pytest.approx(15050.0)
+    # Verify warm-up start_date extended prior to 2024-05-02
+    assert any("start_date=2023-03-29" in u for u in finmind_urls)
+
+    # 2. FinMind empty -> TPEx fallback
+    df_tpex = fetch_margin_with_fallback("6488", "TPEx", "2024-05-02", "2024-05-02", cfg)
+    assert not df_tpex.empty
+    assert set(df_tpex["data_source"]) == {"tpex_fallback"}
+    assert float(df_tpex["margin_balance"].iloc[0]) == pytest.approx(2050.0)
+
+    # 3. FinMind success -> finmind provenance
+    df_ok = fetch_margin_with_fallback("0050", "TWSE", "2024-05-02", "2024-05-02", cfg)
+    assert not df_ok.empty
+    assert set(df_ok["data_source"]) == {"finmind"}
+    assert float(df_ok["margin_balance"].iloc[0]) == pytest.approx(1200.0)
+
+
+def test_concurrent_backfill_market_data_atomic_cache_and_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sbl_calc.data import market_fetcher
+    from sbl_calc.data.market_fetcher import backfill_market_data
+
+    cfg = PipelineConfig(
+        raw_cache_dir=tmp_path / "raw",
+        processed_dir=tmp_path / "processed",
+        request_delay_sec=0.0,
+        max_retries=2,
+    )
+
+    def fake_http(url: str, **kwargs: Any) -> dict[str, Any]:
+        if "finance.yahoo.com" in url:
+            return {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {"gmtoffset": 28800},
+                            "timestamp": [1714608000, 1714694400],
+                            "indicators": {
+                                "quote": [
+                                    {
+                                        "open": [100.0, 102.0],
+                                        "high": [105.0, 106.0],
+                                        "low": [99.0, 101.0],
+                                        "close": [103.0, 104.0],
+                                        "volume": [500000, 600000],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "error": None,
+                }
+            }
+        if "TaiwanStockTotalMarginPurchaseShortSale" in url:
+            return {
+                "status": 200,
+                "data": [
+                    {
+                        "date": "2024-05-02",
+                        "name": "MarginPurchaseMoney",
+                        "TodayBalance": 285000000000,
+                    },
+                    {
+                        "date": "2024-05-03",
+                        "name": "MarginPurchaseMoney",
+                        "TodayBalance": 286000000000,
+                    },
+                ],
+            }
+        return {
+            "status": 200,
+            "data": [
+                {
+                    "date": "2024-05-02",
+                    "MarginPurchaseTodayBalance": 1000,
+                    "ShortSaleTodayBalance": 50,
+                },
+                {
+                    "date": "2024-05-03",
+                    "MarginPurchaseTodayBalance": 1050,
+                    "ShortSaleTodayBalance": 55,
+                },
+            ],
+        }
+
+    monkeypatch.setattr(market_fetcher, "_http_get_json_with_retry", fake_http)
+    monkeypatch.setattr(market_fetcher, "_resolved_yahoo", {})
+
+    universe_df = pd.DataFrame(
+        [
+            {"symbol": "2330", "market": "TWSE"},
+            {"symbol": "0050", "market": "TWSE"},
+            {"symbol": "6488", "market": "TPEx"},
+            {"symbol": "8069", "market": "TPEx"},
+        ]
+    )
+
+    # Stress concurrent backfill invocations sharing the same cache directory
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(
+                backfill_market_data,
+                universe_df,
+                "2024-05-02",
+                "2024-05-03",
+                cfg,
+                max_workers=4,
+            )
+            for _ in range(3)
+        ]
+        outputs_list = [f.result() for f in futures]
+
+    outputs = outputs_list[-1]
+    assert set(outputs.keys()) >= {"ohlcv", "stock_margin", "market_margin"}
+    for path in outputs.values():
+        assert path.exists()
+        df_read = pd.read_parquet(path)
+        assert not df_read.empty
+
+    # Every cached JSON file must be valid non-corrupted JSON
+    json_files = list(cfg.raw_cache_dir.rglob("*.json"))
+    assert len(json_files) >= 9
+    for jf in json_files:
+        parsed = json.loads(jf.read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict)
+
+    ledger = CacheCheckpointLedger(cfg.raw_cache_dir / "market" / "checkpoint_ledger.json")
+    for sym in ("2330", "0050", "6488", "8069"):
+        assert ledger.is_completed(f"ohlcv:{sym}")
+        assert ledger.is_completed(f"margin:{sym}")
+    assert ledger.is_completed("market_margin")

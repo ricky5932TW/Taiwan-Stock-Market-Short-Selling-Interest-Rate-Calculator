@@ -1,35 +1,48 @@
-"""Free market OHLCV (Yahoo Finance) and margin balance (FinMind) fetchers with atomic disk cache (D-06, T-01-02)."""
+"""Free market OHLCV (Yahoo Finance) and margin balance (FinMind + TWSE/TPEx fallback) fetchers with atomic disk cache (D-06, D-10, T-01-02, T-01-05, T-01-06)."""
 
 from __future__ import annotations
 
 import json
 import math
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from sbl_calc.cache import (
+    CacheCheckpointLedger,
     atomic_write_json,
+    atomic_write_parquet,
     read_json,
     safe_cache_path,
     validate_date_key,
     validate_symbol_key,
 )
-from sbl_calc.data.sbl_fetcher import DEFAULT_TIMEOUT_SEC, USER_AGENT, UpstreamError
+from sbl_calc.config import PipelineConfig
+from sbl_calc.data.sbl_fetcher import (
+    DEFAULT_TIMEOUT_SEC,
+    USER_AGENT,
+    UpstreamError,
+    to_roc_date,
+)
 
 YAHOO_HOSTS: tuple[str, ...] = (
     "https://query1.finance.yahoo.com",
     "https://query2.finance.yahoo.com",
 )
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+TWSE_MARGIN_URL = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
+TPEX_MARGIN_URL = "https://www.tpex.org.tw/www/zh-tw/margin/balance"
+WARMUP_CALENDAR_DAYS: int = 400
 
 SYMBOL_MAP: dict[str, str] = {
     "TXF": "^TWII",
@@ -61,14 +74,79 @@ STOCK_MARGIN_COLUMNS: tuple[str, ...] = (
     "symbol",
     "margin_balance",
     "short_sale_balance",
+    "data_source",
 )
 MARKET_MARGIN_COLUMNS: tuple[str, ...] = (
     "trade_date",
     "market_margin_balance_bn",
+    "data_source",
 )
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _resolved_yahoo: dict[str, str] = {}
+_resolved_yahoo_lock = threading.Lock()
+_path_locks_guard = threading.Lock()
+_path_locks: dict[Path, threading.Lock] = {}
+_ledger_guard = threading.Lock()
+_shared_ledgers: dict[Path, CacheCheckpointLedger] = {}
+
+
+def _path_lock(path: Path) -> threading.Lock:
+    resolved = Path(path).resolve()
+    with _path_locks_guard:
+        lock = _path_locks.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _path_locks[resolved] = lock
+        return lock
+
+
+def _get_shared_ledger(ledger_path: Path) -> CacheCheckpointLedger:
+    resolved = Path(ledger_path).resolve()
+    with _ledger_guard:
+        ledger = _shared_ledgers.get(resolved)
+        if ledger is None or not resolved.exists():
+            ledger = CacheCheckpointLedger(resolved)
+            _shared_ledgers[resolved] = ledger
+        return ledger
+
+
+def compute_warmup_start_date(
+    start_date: str, warmup_days: int = WARMUP_CALENDAR_DAYS
+) -> str:
+    """Extend start_date backward by warmup_days calendar days for 240-day rolling features."""
+    base = date.fromisoformat(validate_date_key(start_date))
+    return (base - timedelta(days=max(0, int(warmup_days)))).isoformat()
+
+
+def _iter_weekdays(start_date: str, end_date: str) -> list[str]:
+    start = date.fromisoformat(validate_date_key(start_date))
+    end = date.fromisoformat(validate_date_key(end_date))
+    if end < start:
+        raise ValueError(f"end_date ({end_date}) must be >= start_date ({start_date})")
+    days: list[str] = []
+    cur = start
+    while cur <= end:
+        if cur.weekday() < 5:
+            days.append(cur.isoformat())
+        cur += timedelta(days=1)
+    return days
+
+
+def _parse_number(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    text = str(raw).strip().replace(",", "").replace("%", "")
+    if not text or text in {"-", "--", "N/A", "null", "None"}:
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
 
 
 def _normalize_raw_symbol(symbol: str) -> str:
@@ -101,12 +179,14 @@ def _bare_tw_symbol(symbol: str) -> str:
     return validate_symbol_key(norm)
 
 
-def to_yahoo(symbol: str) -> str:
-    """Convert a Taiwan or display symbol to its default Yahoo Finance ticker."""
+def to_yahoo(symbol: str, market: str | None = None) -> str:
+    """Convert a Taiwan or display symbol to its Yahoo Finance ticker using optional market hint."""
     s = _normalize_raw_symbol(symbol)
     if s in SYMBOL_MAP:
         return SYMBOL_MAP[s]
     if re.fullmatch(r"\d{4,6}[A-Z]?", s):
+        if market and market.strip().upper() == "TPEX":
+            return f"{s}.TWO"
         return f"{s}.TW"
     return s
 
@@ -242,25 +322,35 @@ def parse_bars(result: dict[str, Any]) -> list[dict[str, Any]]:
 def resolve_yahoo(
     symbol: str,
     *,
+    market: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_retries: int = 3,
     delay_sec: float = 0.35,
 ) -> str:
-    """Resolve a Taiwan symbol to a live Yahoo ticker (.TW -> .TWO)."""
+    """Resolve a Taiwan symbol to a live Yahoo ticker, preferring market hint (.TW / .TWO)."""
     norm = _normalize_raw_symbol(symbol)
     if norm in SYMBOL_MAP:
         return SYMBOL_MAP[norm]
+    hint = market.strip().upper() if market else ""
     if re.fullmatch(r"\d{4,6}[A-Z]?", norm):
         cache_key = norm
-        candidates = [f"{norm}.TW", f"{norm}.TWO"]
+        if hint == "TPEX":
+            candidates = [f"{norm}.TWO", f"{norm}.TW"]
+        else:
+            candidates = [f"{norm}.TW", f"{norm}.TWO"]
     elif norm.endswith(".TW"):
         cache_key = norm
         candidates = [norm, norm[:-3] + ".TWO"]
+    elif norm.endswith(".TWO"):
+        cache_key = norm
+        candidates = [norm, norm[:-4] + ".TW"]
     else:
         return norm
 
-    if cache_key in _resolved_yahoo:
-        return _resolved_yahoo[cache_key]
+    with _resolved_yahoo_lock:
+        if cache_key in _resolved_yahoo:
+            return _resolved_yahoo[cache_key]
+
     last_err: UpstreamError | None = None
     for cand in candidates:
         try:
@@ -274,7 +364,8 @@ def resolve_yahoo(
                     delay_sec=delay_sec,
                 )
             ):
-                _resolved_yahoo[cache_key] = cand
+                with _resolved_yahoo_lock:
+                    _resolved_yahoo[cache_key] = cand
                 return cand
             last_err = UpstreamError(404, f"No data for {cand}")
         except UpstreamError as exc:
@@ -306,6 +397,16 @@ def finmind_market_margin_cache_path(cache_dir: Path) -> Path:
     return safe_cache_path(cache_dir, "finmind", "market_margin.json")
 
 
+def twse_margin_cache_path(cache_dir: Path, trade_date: str) -> Path:
+    norm_date = validate_date_key(trade_date)
+    return safe_cache_path(cache_dir, "twse_margin", f"{norm_date}.json")
+
+
+def tpex_margin_cache_path(cache_dir: Path, trade_date: str) -> Path:
+    norm_date = validate_date_key(trade_date)
+    return safe_cache_path(cache_dir, "tpex_margin", f"{norm_date}.json")
+
+
 def _filter_date_range(
     df: pd.DataFrame, start_date: str | None, end_date: str | None
 ) -> pd.DataFrame:
@@ -325,6 +426,7 @@ def fetch_yahoo_daily_bars(
     symbol: str,
     cache_dir: Path,
     *,
+    market: str | None = None,
     rng: str = "5y",
     start_date: str | None = None,
     end_date: str | None = None,
@@ -332,24 +434,63 @@ def fetch_yahoo_daily_bars(
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
 ) -> pd.DataFrame:
-    """Fetch daily OHLCV bars from Yahoo Finance with disk-first atomic cache."""
+    """Fetch daily OHLCV bars from Yahoo Finance with market-hint suffixing and atomic disk cache."""
     bare_sym = _bare_tw_symbol(symbol)
     cache_path = yahoo_chart_cache_path(Path(cache_dir), bare_sym, interval="1d", rng=rng)
-    payload = read_json(cache_path)
+    lock = _path_lock(cache_path)
 
-    if not isinstance(payload, dict):
-        ysym = resolve_yahoo(
-            symbol, timeout=timeout, max_retries=max_retries, delay_sec=delay_sec
-        )
-        payload = fetch_yahoo_chart(
-            ysym,
-            "1d",
-            rng,
-            timeout=timeout,
-            max_retries=max_retries,
-            delay_sec=delay_sec,
-        )
-        atomic_write_json(cache_path, payload)
+    with lock:
+        payload = read_json(cache_path)
+        if not isinstance(payload, dict):
+            hint = market.strip().upper() if market else ""
+            if hint in {"TWSE", "TPEX"}:
+                primary = f"{bare_sym}.TWO" if hint == "TPEX" else f"{bare_sym}.TW"
+                try:
+                    payload = fetch_yahoo_chart(
+                        primary,
+                        "1d",
+                        rng,
+                        timeout=timeout,
+                        max_retries=max_retries,
+                        delay_sec=delay_sec,
+                    )
+                    with _resolved_yahoo_lock:
+                        _resolved_yahoo[bare_sym] = primary
+                except UpstreamError as exc:
+                    if exc.status != 404:
+                        raise
+                    ysym = resolve_yahoo(
+                        symbol,
+                        market=market,
+                        timeout=timeout,
+                        max_retries=max_retries,
+                        delay_sec=delay_sec,
+                    )
+                    payload = fetch_yahoo_chart(
+                        ysym,
+                        "1d",
+                        rng,
+                        timeout=timeout,
+                        max_retries=max_retries,
+                        delay_sec=delay_sec,
+                    )
+            else:
+                ysym = resolve_yahoo(
+                    symbol,
+                    market=market,
+                    timeout=timeout,
+                    max_retries=max_retries,
+                    delay_sec=delay_sec,
+                )
+                payload = fetch_yahoo_chart(
+                    ysym,
+                    "1d",
+                    rng,
+                    timeout=timeout,
+                    max_retries=max_retries,
+                    delay_sec=delay_sec,
+                )
+            atomic_write_json(cache_path, payload)
 
     bars = parse_bars(payload)
     if not bars:
@@ -414,6 +555,7 @@ def _parse_finmind_stock_margin_payload(
             "symbol": stock_id,
             "margin_balance": by_date[dt][0],
             "short_sale_balance": by_date[dt][1],
+            "data_source": "finmind",
         }
         for dt in sorted(by_date)
     ]
@@ -433,33 +575,35 @@ def fetch_finmind_stock_margin(
     """Fetch Taiwan stock margin/short-sale balances from FinMind with atomic cache."""
     bare_sym = _bare_tw_symbol(stock_id)
     cache_path = finmind_stock_margin_cache_path(Path(cache_dir), bare_sym)
-    payload = read_json(cache_path)
+    lock = _path_lock(cache_path)
 
-    if not isinstance(payload, dict):
-        query_start = (
-            validate_date_key(start_date)
-            if start_date
-            else (datetime.now(timezone.utc) - timedelta(days=1500)).strftime("%Y-%m-%d")
-        )
-        params = urllib.parse.urlencode(
-            {
-                "dataset": "TaiwanStockMarginPurchaseShortSale",
-                "data_id": bare_sym,
-                "start_date": query_start,
-            }
-        )
-        payload = _http_get_json_with_retry(
-            f"{FINMIND_URL}?{params}",
-            timeout=timeout,
-            max_retries=max_retries,
-            delay_sec=delay_sec,
-        )
-        if payload.get("status") != 200:
-            raise UpstreamError(
-                502,
-                f"FinMind stock margin error: {payload.get('msg') or payload.get('status')}",
+    with lock:
+        payload = read_json(cache_path)
+        if not isinstance(payload, dict):
+            query_start = (
+                validate_date_key(start_date)
+                if start_date
+                else (datetime.now(timezone.utc) - timedelta(days=1500)).strftime("%Y-%m-%d")
             )
-        atomic_write_json(cache_path, payload)
+            params = urllib.parse.urlencode(
+                {
+                    "dataset": "TaiwanStockMarginPurchaseShortSale",
+                    "data_id": bare_sym,
+                    "start_date": query_start,
+                }
+            )
+            payload = _http_get_json_with_retry(
+                f"{FINMIND_URL}?{params}",
+                timeout=timeout,
+                max_retries=max_retries,
+                delay_sec=delay_sec,
+            )
+            if payload.get("status") != 200:
+                raise UpstreamError(
+                    502,
+                    f"FinMind stock margin error: {payload.get('msg') or payload.get('status')}",
+                )
+            atomic_write_json(cache_path, payload)
 
     df = _parse_finmind_stock_margin_payload(payload, bare_sym)
     return _filter_date_range(df, start_date, end_date)
@@ -491,7 +635,11 @@ def _parse_finmind_market_margin_payload(payload: dict[str, Any]) -> pd.DataFram
     if not by_date:
         return pd.DataFrame(columns=list(MARKET_MARGIN_COLUMNS))
     records = [
-        {"trade_date": dt, "market_margin_balance_bn": by_date[dt]}
+        {
+            "trade_date": dt,
+            "market_margin_balance_bn": by_date[dt],
+            "data_source": "finmind",
+        }
         for dt in sorted(by_date)
     ]
     return pd.DataFrame.from_records(records, columns=list(MARKET_MARGIN_COLUMNS))
@@ -508,32 +656,293 @@ def fetch_finmind_market_margin(
 ) -> pd.DataFrame:
     """Fetch Taiwan market-wide margin balance (億元) from FinMind with atomic cache."""
     cache_path = finmind_market_margin_cache_path(Path(cache_dir))
-    payload = read_json(cache_path)
+    lock = _path_lock(cache_path)
 
-    if not isinstance(payload, dict):
-        query_start = (
-            validate_date_key(start_date)
-            if start_date
-            else (datetime.now(timezone.utc) - timedelta(days=1500)).strftime("%Y-%m-%d")
-        )
-        params = urllib.parse.urlencode(
-            {
-                "dataset": "TaiwanStockTotalMarginPurchaseShortSale",
-                "start_date": query_start,
-            }
-        )
-        payload = _http_get_json_with_retry(
-            f"{FINMIND_URL}?{params}",
-            timeout=timeout,
-            max_retries=max_retries,
-            delay_sec=delay_sec,
-        )
-        if payload.get("status") != 200:
-            raise UpstreamError(
-                502,
-                f"FinMind market margin error: {payload.get('msg') or payload.get('status')}",
+    with lock:
+        payload = read_json(cache_path)
+        if not isinstance(payload, dict):
+            query_start = (
+                validate_date_key(start_date)
+                if start_date
+                else (datetime.now(timezone.utc) - timedelta(days=1500)).strftime("%Y-%m-%d")
             )
-        atomic_write_json(cache_path, payload)
+            params = urllib.parse.urlencode(
+                {
+                    "dataset": "TaiwanStockTotalMarginPurchaseShortSale",
+                    "start_date": query_start,
+                }
+            )
+            payload = _http_get_json_with_retry(
+                f"{FINMIND_URL}?{params}",
+                timeout=timeout,
+                max_retries=max_retries,
+                delay_sec=delay_sec,
+            )
+            if payload.get("status") != 200:
+                raise UpstreamError(
+                    502,
+                    f"FinMind market margin error: {payload.get('msg') or payload.get('status')}",
+                )
+            atomic_write_json(cache_path, payload)
 
     df = _parse_finmind_market_margin_payload(payload)
     return _filter_date_range(df, start_date, end_date)
+
+
+def _extract_table_rows(payload: dict[str, Any]) -> list[Any]:
+    rows: list[Any] = []
+    tables = payload.get("tables")
+    if isinstance(tables, list):
+        for table in tables:
+            if isinstance(table, dict) and isinstance(table.get("data"), list):
+                rows.extend(table["data"])
+    if not rows and isinstance(payload.get("aaData"), list):
+        rows = list(payload["aaData"])
+    if not rows and isinstance(payload.get("data"), list):
+        rows = list(payload["data"])
+    return rows
+
+
+def _parse_exchange_margin_payload(
+    payload: dict[str, Any],
+    trade_date: str,
+    target_symbol: str,
+    *,
+    market: str,
+) -> dict[str, Any] | None:
+    short_idx = 12 if market == "TWSE" else 14
+    data_source = "twse_fallback" if market == "TWSE" else "tpex_fallback"
+    for row in _extract_table_rows(payload):
+        if not isinstance(row, (list, tuple)) or len(row) <= 6:
+            continue
+        sym_token = str(row[0] or "").strip().split()[0].upper() if str(row[0] or "").strip() else ""
+        if sym_token != target_symbol:
+            continue
+        margin_val = _parse_number(row[6])
+        if margin_val is None or margin_val < 0:
+            continue
+        short_val = _parse_number(row[short_idx]) if len(row) > short_idx else None
+        return {
+            "trade_date": trade_date,
+            "symbol": target_symbol,
+            "margin_balance": float(margin_val),
+            "short_sale_balance": float(short_val) if short_val is not None and short_val >= 0 else float("nan"),
+            "data_source": data_source,
+        }
+    return None
+
+
+def _fetch_exchange_margin_fallback(
+    symbol: str,
+    market: str,
+    start_date: str,
+    end_date: str,
+    cfg: PipelineConfig,
+    *,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> pd.DataFrame:
+    bare_sym = _bare_tw_symbol(symbol)
+    norm_market = "TPEx" if market.strip().upper() == "TPEX" else "TWSE"
+    records: list[dict[str, Any]] = []
+
+    for trade_date in _iter_weekdays(start_date, end_date):
+        if norm_market == "TWSE":
+            cache_path = twse_margin_cache_path(cfg.raw_cache_dir, trade_date)
+            compact = trade_date.replace("-", "")
+            params = urllib.parse.urlencode(
+                {"response": "json", "date": compact, "selectType": "ALL"}
+            )
+            url = f"{TWSE_MARGIN_URL}?{params}"
+        else:
+            cache_path = tpex_margin_cache_path(cfg.raw_cache_dir, trade_date)
+            roc_date = to_roc_date(trade_date)
+            params = urllib.parse.urlencode(
+                {"l": "zh-tw", "d": roc_date, "o": "json"}, safe="/"
+            )
+            url = f"{TPEX_MARGIN_URL}?{params}"
+
+        lock = _path_lock(cache_path)
+        with lock:
+            payload = read_json(cache_path)
+            if not isinstance(payload, dict):
+                payload = _http_get_json_with_retry(
+                    url,
+                    timeout=timeout,
+                    max_retries=cfg.max_retries,
+                    delay_sec=cfg.request_delay_sec,
+                )
+                atomic_write_json(cache_path, payload)
+
+        rec = _parse_exchange_margin_payload(
+            payload, trade_date, bare_sym, market=norm_market
+        )
+        if rec is not None:
+            records.append(rec)
+
+    if not records:
+        return pd.DataFrame(columns=list(STOCK_MARGIN_COLUMNS))
+    return pd.DataFrame.from_records(records, columns=list(STOCK_MARGIN_COLUMNS))
+
+
+def fetch_margin_with_fallback(
+    symbol: str,
+    market: str,
+    start_date: str,
+    end_date: str,
+    cfg: PipelineConfig,
+    *,
+    warmup_days: int = WARMUP_CALENDAR_DAYS,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> pd.DataFrame:
+    """Fetch stock margin via FinMind with 400-day warm-up, falling back to TWSE/TPEx on 429/5xx/empty (D-06)."""
+    warmup_start = compute_warmup_start_date(start_date, warmup_days=warmup_days)
+    try:
+        df = fetch_finmind_stock_margin(
+            symbol,
+            cfg.raw_cache_dir,
+            start_date=warmup_start,
+            end_date=end_date,
+            delay_sec=cfg.request_delay_sec,
+            max_retries=cfg.max_retries,
+            timeout=timeout,
+        )
+        if not df.empty:
+            return df
+    except UpstreamError:
+        pass
+
+    return _fetch_exchange_margin_fallback(
+        symbol,
+        market,
+        start_date,
+        end_date,
+        cfg,
+        timeout=timeout,
+    )
+
+
+def backfill_market_data(
+    universe_df: pd.DataFrame,
+    start_date: str,
+    end_date: str,
+    cfg: PipelineConfig,
+    *,
+    max_workers: int = 4,
+    warmup_days: int = WARMUP_CALENDAR_DAYS,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> dict[str, Path]:
+    """Thread-safe, resumable full-market OHLCV + margin backfill with atomic JSON/Parquet persistence (D-06, D-10, T-01-06)."""
+    validate_date_key(start_date)
+    validate_date_key(end_date)
+    warmup_start = compute_warmup_start_date(start_date, warmup_days=warmup_days)
+    ledger = _get_shared_ledger(cfg.raw_cache_dir / "market" / "checkpoint_ledger.json")
+
+    symbols_with_market: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    if universe_df is not None and not universe_df.empty:
+        for _, row in universe_df.iterrows():
+            sym = _bare_tw_symbol(str(row["symbol"]))
+            if sym in seen:
+                continue
+            seen.add(sym)
+            mkt = str(row.get("market") or "TWSE").strip()
+            symbols_with_market.append((sym, mkt))
+
+    def _fetch_one_symbol(sym: str, mkt: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+        ohlcv_key = f"ohlcv:{sym}"
+        try:
+            ohlcv_df = fetch_yahoo_daily_bars(
+                sym,
+                cfg.raw_cache_dir,
+                market=mkt,
+                rng="5y",
+                start_date=warmup_start,
+                end_date=end_date,
+                delay_sec=cfg.request_delay_sec,
+                max_retries=cfg.max_retries,
+                timeout=timeout,
+            )
+            ledger.mark_completed(ohlcv_key, {"rows": int(len(ohlcv_df))})
+        except Exception as exc:
+            ledger.mark_failed(ohlcv_key, str(exc))
+            raise
+
+        margin_key = f"margin:{sym}"
+        try:
+            margin_df = fetch_margin_with_fallback(
+                sym,
+                mkt,
+                start_date,
+                end_date,
+                cfg,
+                warmup_days=warmup_days,
+                timeout=timeout,
+            )
+            ledger.mark_completed(margin_key, {"rows": int(len(margin_df))})
+        except Exception as exc:
+            ledger.mark_failed(margin_key, str(exc))
+            raise
+
+        return ohlcv_df, margin_df
+
+    ohlcv_frames: list[pd.DataFrame] = []
+    margin_frames: list[pd.DataFrame] = []
+
+    worker_count = max(1, int(max_workers))
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        future_map = {
+            pool.submit(_fetch_one_symbol, sym, mkt): sym
+            for sym, mkt in symbols_with_market
+        }
+        for fut in as_completed(future_map):
+            ohlcv_part, margin_part = fut.result()
+            if not ohlcv_part.empty:
+                ohlcv_frames.append(ohlcv_part)
+            if not margin_part.empty:
+                margin_frames.append(margin_part)
+
+    try:
+        market_margin_df = fetch_finmind_market_margin(
+            cfg.raw_cache_dir,
+            start_date=warmup_start,
+            end_date=end_date,
+            delay_sec=cfg.request_delay_sec,
+            max_retries=cfg.max_retries,
+            timeout=timeout,
+        )
+        ledger.mark_completed("market_margin", {"rows": int(len(market_margin_df))})
+    except Exception as exc:
+        ledger.mark_failed("market_margin", str(exc))
+        raise
+
+    ohlcv_all = (
+        pd.concat(ohlcv_frames, ignore_index=True)
+        .sort_values(["symbol", "trade_date"])
+        .reset_index(drop=True)
+        if ohlcv_frames
+        else pd.DataFrame(columns=list(YAHOO_BAR_COLUMNS))
+    )
+    stock_margin_all = (
+        pd.concat(margin_frames, ignore_index=True)
+        .sort_values(["symbol", "trade_date"])
+        .reset_index(drop=True)
+        if margin_frames
+        else pd.DataFrame(columns=list(STOCK_MARGIN_COLUMNS))
+    )
+
+    ohlcv_path = cfg.processed_dir / "ohlcv.parquet"
+    stock_margin_path = cfg.processed_dir / "stock_margin.parquet"
+    market_margin_path = cfg.processed_dir / "market_margin.parquet"
+
+    with _path_lock(ohlcv_path):
+        atomic_write_parquet(ohlcv_path, ohlcv_all)
+    with _path_lock(stock_margin_path):
+        atomic_write_parquet(stock_margin_path, stock_margin_all)
+    with _path_lock(market_margin_path):
+        atomic_write_parquet(market_margin_path, market_margin_df)
+
+    return {
+        "ohlcv": ohlcv_path,
+        "stock_margin": stock_margin_path,
+        "market_margin": market_margin_path,
+    }
