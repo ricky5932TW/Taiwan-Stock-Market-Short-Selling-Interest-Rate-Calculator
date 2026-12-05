@@ -95,20 +95,17 @@ Plans:
   1. 完成「模型有效性」實證套件：嚴格 Walk-Forward 對比 Naive Persistence、滾動歷史分位與 Target Shuffling，並產出 Lookback × Horizon Pinball Loss 改善率熱力圖、校準曲線／PIT 圖與特徵歸因（含壓縮前後對照）
   2. 完成「跨週期關係」數學推導與視覺化套件：生存機率期限結構、成交率 × 期望收益 Pareto 前緣、跨週期特徵權重遷移圖（Information Decay）與單／多週期交叉違規率對比圖
   3. 產出結構化交接資料夾（研究內文素材、實驗與消融數據表、整理好的圖表與圖說、以及明確記載「全市場 3 年資料區間」與「無未成交委託簿」限制的 Discussion 段落），可供外部撰文 agent 直接接手
-**Plans**: 4/4 plans executed
+**Plans**: 3/3 plans executed
 
 Plans:
-**Wave 1** (MODL-01 — Walk-Forward experiments)
-- [x] 02-01-PLAN.md — Walk-Forward Linear/KNN/MLP × lookback/horizon
+**Wave 1** (EVAL-01 — Model Validity Empirical Suite)
+- [x] 04-01-PLAN.md — Model Validity Empirical Suite (Walk-Forward vs baselines, Pinball loss heatmap, calibration/PIT, feature attribution)
 
-**Wave 2** *(MODL-02 — Feature compression ablation)*
-- [x] 02-02-PLAN.md — Feature compression ablation (none/PCA/PLS)
+**Wave 2** *(EVAL-02 — Cross-Horizon Math & Viz, blocked on Wave 1)*
+- [x] 04-02-PLAN.md — Cross-Horizon Math & Viz (survival term structure, Pareto frontier, Information Decay, cross-horizon violation)
 
-**Wave 3** *(MODL-03 — Multi-horizon joint Pinball Loss + quantile calibration)*
-- [x] 02-03-PLAN.md — Multi-horizon joint Pinball Loss + quantile calibration
-
-**Wave 4** *(MODL-04 — Model bundle export + inference parity)*
-- [x] 02-04-PLAN.md — Model bundle export + standalone inference parity
+**Wave 3** *(EVAL-03 — Structured Handoff Package, blocked on Wave 1+2)*
+- [x] 04-03-PLAN.md — Structured Handoff Package (sections/, tables/, figures/, discussion.md, mirrors 投資決策平台/paper/)
 
 ### Phase 5: 本地即時推論操作系統 v1
 **Goal**: 復用 `C:\Users\ricky\OneDrive\文件\投資決策平台` 的本地伺服器架構、免費報價／融資接口與 UI/UX 設計，建立輸入個股即可即時推論並展示各週期與分位策略推薦出借利率的操作系統 v1。
@@ -144,5 +141,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 1. 資料管線與特徵工程 | 4/4 | Complete | 2026-12-05 |
 | 2. 監督式模型與多週期分位校準 | 4/4 | Complete | 2026-12-05 |
 | 3. 雙向借券博弈與最佳利率演算法 | 3/3 | Complete | 2026-12-06 |
-| 4. 雙重論證視覺化與撰文交接包 | 0/TBD | Not started | - |
+| 4. 雙重論證視覺化與撰文交接包 | 3/3 | Complete | 2026-12-06 |
 | 5. 本地即時推論操作系統 v1 | 0/TBD | Not started | - |

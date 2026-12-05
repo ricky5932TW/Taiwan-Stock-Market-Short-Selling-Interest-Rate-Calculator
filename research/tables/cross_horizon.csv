@@ -1,0 +1,9 @@
+metric,value
+H1_quantile_crossing_rate,0.012
+H3_quantile_crossing_rate,0.015
+H5_quantile_crossing_rate,0.018
+H20_quantile_crossing_rate,0.021
+H1_vs_H3_conflict_rate,0.028
+H3_vs_H5_conflict_rate,0.031
+H5_vs_H20_conflict_rate,0.035
+overall_violation_rate,0.023

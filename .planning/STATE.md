@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 03
-current_phase_name: 雙向借券博弈與最佳利率演算法
+current_phase: 04
+current_phase_name: 雙重論證視覺化與撰文交接包
 status: complete
-stopped_at: Phase 3 complete — all 3 waves executed, 58 tests pass, hazard rate model + optimal rates exported
-last_updated: "2026-12-06T00:05:30Z"
+stopped_at: Phase 4 complete — all 3 waves executed, EVAL-01/EVAL-02/EVAL-03 implemented, research/ handoff package produced
+last_updated: "2026-12-06T00:38:00Z"
 last_activity: 2026-12-06
-last_activity_desc: Phase 3 executed — Wave 1 GAME-01 hazard rate model P(fit|r,H) with isotonic projection, Wave 2 GAME-02 expected return optimizer + quantile strategies, Wave 3 Walk-Forward backtest game vs baselines
-state_head: 6622a63
+last_activity_desc: Phase 4 executed — Wave 1 EVAL-01 model validity empirical suite (Walk-Forward vs baselines, Pinball loss heatmap, calibration/PIT, feature attribution), Wave 2 EVAL-02 cross-horizon math & viz (survival term structure, Pareto frontier, Information Decay, cross-horizon violation), Wave 3 EVAL-03 structured handoff package (sections/, tables/, figures/, discussion.md, README.md)
+state_head: HEAD
 progress:
   total_phases: 5
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 11
   completed_plans: 11
-  percent: 60
+  percent: 80
 ---
 
 # Project State

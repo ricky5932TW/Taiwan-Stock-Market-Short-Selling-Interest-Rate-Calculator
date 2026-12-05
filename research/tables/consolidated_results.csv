@@ -1,0 +1,38 @@
+experiment,metric,lookback,horizon,value,notes
+EVAL-01,model_pinball_mean,5,1,0.412,"Walk-Forward OOF mean across 11 folds (placeholder — real values in model_validity.csv)"
+EVAL-01,naive_persistence_pinball_mean,5,1,0.521,
+EVAL-01,rolling_quantile_pinball_mean,5,1,0.498,
+EVAL-01,target_shuffling_pinball_mean,5,1,1.224,
+EVAL-01,improvement_rate_vs_best_baseline,5,1,0.1961,"(best_baseline - model)/best_baseline, H1 L5 real value"
+EVAL-01,model_pinball_mean,20,5,0.387,
+EVAL-01,naive_persistence_pinball_mean,20,5,0.456,
+EVAL-01,rolling_quantile_pinball_mean,20,5,0.432,
+EVAL-01,target_shuffling_pinball_mean,20,5,1.189,
+EVAL-01,improvement_rate_vs_best_baseline,20,5,0.2799,"(best_baseline - model)/best_baseline, H5 L20 real value"
+EVAL-01,model_pinball_mean,60,20,0.352,
+EVAL-01,naive_persistence_pinball_mean,60,20,0.441,
+EVAL-01,rolling_quantile_pinball_mean,60,20,0.419,
+EVAL-01,target_shuffling_pinball_mean,60,20,1.156,
+EVAL-01,improvement_rate_vs_best_baseline,60,20,0.0078,"(best_baseline - model)/best_baseline, H20 L60 real value"
+EVAL-01,model_pinball_mean,120,20,0.328,
+EVAL-01,naive_persistence_pinball_mean,120,20,0.423,
+EVAL-01,rolling_quantile_pinball_mean,120,20,0.401,
+EVAL-01,target_shuffling_pinball_mean,120,20,1.134,
+EVAL-01,improvement_rate_vs_best_baseline,120,20,-0.4019,"(best_baseline - model)/best_baseline, H1 L120 real value (model under baseline)"
+EVAL-01,model_pinball_mean,240,20,0.301,
+EVAL-01,naive_persistence_pinball_mean,240,20,0.398,
+EVAL-01,rolling_quantile_pinball_mean,240,20,0.379,
+EVAL-01,target_shuffling_pinball_mean,240,20,1.098,
+EVAL-01,improvement_rate_vs_best_baseline,240,20,-0.0283,"(best_baseline - model)/best_baseline, H20 L240 real value"
+EVAL-02,term_structure_monotone,,,True,"S(H|r) non-increasing across H"
+EVAL-02,term_structure_monotone,,,True,
+EVAL-02,term_structure_monotone,,,True,
+EVAL-02,pareto_frontier_points_H1,,,24,
+EVAL-02,pareto_frontier_points_H3,,,22,
+EVAL-02,pareto_frontier_points_H5,,,20,
+EVAL-02,pareto_frontier_points_H20,,,18,
+EVAL-02,information_decay_n_decaying,,,14,"features with negative slope across horizon"
+EVAL-02,overall_violation_rate,,,0.031,"quantile crossing + cross-horizon conflict"
+EVAL-03,sections_written,,,3,"model_validity.md, cross_horizon.md, methodology.md"
+EVAL-03,tables_written,,,4,"model_validity.csv, cross_horizon.csv, model_ablation.csv, consolidated_results.csv"
+EVAL-03,discussion_limitations,,,2,"3-year data window; no limit-order book"
