@@ -1,0 +1,475 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="SBL 股票出借利息計算機 — 台股雙向借券最佳掛單利率與成交機率本地推論系統">
+  <defs>
+    <style>
+      .ui {
+        font-family: 'IBM Plex Sans', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, -apple-system, sans-serif;
+      }
+      .mono {
+        font-family: 'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Terminal scanline */
+      @keyframes scanMove {
+        0%   { transform: translateY(-56px); }
+        100% { transform: translateY(370px); }
+      }
+      .scanline {
+        animation: scanMove 7s linear infinite;
+      }
+
+      /* Pulsing MODEL READY indicator */
+      @keyframes pulseDot {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.45; }
+      }
+      @keyframes pulseRing {
+        0%   { transform: scale(1); opacity: 0.85; }
+        75%  { transform: scale(2.25); opacity: 0; }
+        100% { transform: scale(2.25); opacity: 0; }
+      }
+      .ready-dot {
+        animation: pulseDot 1.8s ease-in-out infinite;
+      }
+      .ready-ring {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: pulseRing 1.8s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+      }
+
+      /* Blinking terminal cursor */
+      @keyframes cursorBlink {
+        0%, 49%  { opacity: 1; }
+        50%, 100% { opacity: 0; }
+      }
+      .cursor {
+        animation: cursorBlink 1.05s steps(1, end) infinite;
+      }
+
+      /* Live-drawing curve stroke reveal */
+      @keyframes drawCurve {
+        0%   { stroke-dashoffset: 100; opacity: 0.2; }
+        6%   { opacity: 1; }
+        34%  { stroke-dashoffset: 0; opacity: 1; }
+        88%  { stroke-dashoffset: 0; opacity: 1; }
+        96%  { stroke-dashoffset: 0; opacity: 0.2; }
+        100% { stroke-dashoffset: 100; opacity: 0.2; }
+      }
+      .curve-draw {
+        stroke-dasharray: 100;
+        stroke-dashoffset: 100;
+        animation: drawCurve 8s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+      }
+      .curve-draw-delay {
+        stroke-dasharray: 100;
+        stroke-dashoffset: 100;
+        animation: drawCurve 8s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+        animation-delay: 0.35s;
+      }
+
+      /* Optimal r* peak pulse */
+      @keyframes peakGlow {
+        0%, 100% { opacity: 0.25; transform: scale(0.95); }
+        50%      { opacity: 0.9;  transform: scale(1.65); }
+      }
+      .peak-ring {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: peakGlow 2.2s ease-in-out infinite;
+      }
+
+      /* Live tick on rightmost candle */
+      @keyframes tickCandle {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.52; }
+      }
+      .live-candle {
+        animation: tickCandle 1.6s ease-in-out infinite;
+      }
+
+      /* Strategy card amber border shimmer */
+      @keyframes cardPulse {
+        0%, 100% { stroke-opacity: 0.85; }
+        50%      { stroke-opacity: 0.38; }
+      }
+      .active-card-border {
+        animation: cardPulse 2.4s ease-in-out infinite;
+      }
+    </style>
+
+    <!-- Terminal Background Grid -->
+    <pattern id="termGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1F2630" stroke-width="0.7" opacity="0.45"/>
+      <path d="M 0 0 L 4 0 M 0 0 L 0 4" fill="none" stroke="#FF9800" stroke-width="0.8" opacity="0.22"/>
+    </pattern>
+
+    <!-- Diagonal Hatch for OVLP Overlap Band -->
+    <pattern id="ovlpHatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#FF9800" stroke-width="1.2" opacity="0.20"/>
+    </pattern>
+
+    <!-- Ambient Glows -->
+    <radialGradient id="amberGlow" cx="76%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#FF9800" stop-opacity="0.08"/>
+      <stop offset="65%" stop-color="#FF9800" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#0A0D12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyanGlow" cx="68%" cy="30%" r="42%">
+      <stop offset="0%" stop-color="#00C8FF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0A0D12" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Scanline Gradient -->
+    <linearGradient id="scanGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00C8FF" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#00C8FF" stop-opacity="0.03"/>
+      <stop offset="88%" stop-color="#FF9800" stop-opacity="0.055"/>
+      <stop offset="98%" stop-color="#00C8FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#00C8FF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- E[R_ann] Curve Area Fill -->
+    <linearGradient id="erFillGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF9800" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FF9800" stop-opacity="0.0"/>
+    </linearGradient>
+
+    <!-- Glow Filter for Curves & Tracer Dot -->
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="dotGlow" x="-120%" y="-120%" width="340%" height="340%">
+      <feGaussianBlur stdDeviation="4.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Candlestick Live Reveal Clip -->
+    <clipPath id="candleReveal">
+      <rect x="634" y="74" width="510" height="90">
+        <animate attributeName="width" values="0;510;510;0" keyTimes="0;0.34;0.92;1" dur="8s" repeatCount="indefinite"/>
+      </rect>
+    </clipPath>
+  </defs>
+
+  <!-- Base Canvas & Grid -->
+  <rect x="0" y="0" width="1200" height="360" fill="#0A0D12"/>
+  <rect x="0" y="0" width="1200" height="360" fill="url(#termGrid)"/>
+  <rect x="0" y="0" width="1200" height="360" fill="url(#amberGlow)"/>
+  <rect x="0" y="0" width="1200" height="360" fill="url(#cyanGlow)"/>
+
+  <!-- Moving Terminal Scanline -->
+  <g class="scanline">
+    <rect x="0" y="0" width="1200" height="52" fill="url(#scanGrad)"/>
+  </g>
+
+  <!-- Outer Terminal Border -->
+  <rect x="1" y="1" width="1198" height="358" fill="none" stroke="#1F2630" stroke-width="1.5"/>
+
+  <!-- ================= TOP TERMINAL BAR ================= -->
+  <rect x="2" y="2" width="1196" height="37" fill="#0E1014"/>
+  <line x1="2" y1="39" x2="1198" y2="39" stroke="#1F2630" stroke-width="1"/>
+
+  <!-- SBL Badge -->
+  <rect x="16" y="9" width="38" height="22" fill="#FF9800"/>
+  <text x="35" y="24" text-anchor="middle" fill="#0A0D12" font-size="12" font-weight="800" class="mono">SBL</text>
+
+  <!-- Top Bar Title & Live Quote -->
+  <text x="64" y="24" fill="#FF9800" font-size="12.5" font-weight="700" class="ui">台股雙向借券最佳出借利率計算機</text>
+  <line x1="274" y1="12" x2="274" y2="28" stroke="#1F2630" stroke-width="1"/>
+  <text x="288" y="24" font-size="11.5" class="mono">
+    <tspan fill="#F5F7FA" font-weight="700">3105</tspan>
+    <tspan fill="#C4CAD4"> 584.00 </tspan>
+    <tspan fill="#089981">-28.00 (-4.58%)</tspan>
+  </text>
+  <line x1="482" y1="12" x2="482" y2="28" stroke="#1F2630" stroke-width="1"/>
+  <text x="496" y="24" fill="#7B8290" font-size="11" class="mono">H=1D · DISC=90% · 5–240D QUANT ENGINE</text>
+
+  <!-- Right Status & Pulsing MODEL READY Pill -->
+  <text x="1028" y="24" text-anchor="end" fill="#7B8290" font-size="10.5" class="mono">TWSE · YAHOO · FINMIND</text>
+  <rect x="1044" y="8" width="138" height="24" rx="2" fill="#00E676" fill-opacity="0.10" stroke="#00E676" stroke-opacity="0.48" stroke-width="1"/>
+  <circle cx="1061" cy="20" r="4" fill="none" stroke="#00E676" stroke-width="1.2" class="ready-ring"/>
+  <circle cx="1061" cy="20" r="3.5" fill="#00E676" class="ready-dot"/>
+  <text x="1073" y="24" fill="#00E676" font-size="11" font-weight="700" letter-spacing="0.8" class="mono">MODEL READY</text>
+
+  <!-- ================= LEFT HERO & KPI COLUMN ================= -->
+  <!-- Eyebrow -->
+  <rect x="34" y="57" width="3" height="13" fill="#FF9800"/>
+  <text x="45" y="68" fill="#00C8FF" font-size="11" font-weight="600" letter-spacing="1.4" class="mono">TWSE SBL QUANT TERMINAL // LOCAL INFERENCE</text>
+
+  <!-- Main Bilingual Title + Blinking Cursor -->
+  <text x="34" y="110" font-size="30" font-weight="800" class="ui">
+    <tspan fill="#FF9800" class="mono">SBL //</tspan><tspan fill="#F5F7FA"> 股票出借利息計算機</tspan><tspan fill="#FF9800" font-size="25" dy="-2" class="mono cursor"> ▌</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text x="34" y="142" font-size="13" class="ui">
+    <tspan fill="#C4CAD4">台股雙向借券最佳掛單利率與成交機率本地推論系統 — </tspan><tspan fill="#00C8FF" font-weight="600" class="mono">Local-First · Zero API Keys</tspan>
+  </text>
+
+  <!-- 4-Cell Bloomberg KPI Telemetry Strip -->
+  <rect x="34" y="168" width="574" height="72" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <line x1="177.5" y1="168" x2="177.5" y2="240" stroke="#1F2630" stroke-width="1"/>
+  <line x1="321"   y1="168" x2="321"   y2="240" stroke="#1F2630" stroke-width="1"/>
+  <line x1="464.5" y1="168" x2="464.5" y2="240" stroke="#1F2630" stroke-width="1"/>
+
+  <!-- KPI 1 -->
+  <text x="46" y="187" fill="#7B8290" font-size="10.5" class="ui">最佳掛單 r*</text>
+  <text x="46" y="216" fill="#FF9800" font-size="22" font-weight="700" class="mono">2.57%</text>
+  <text x="46" y="232" fill="#7B8290" font-size="9.5" class="mono">原 2.86% × 90%</text>
+
+  <!-- KPI 2 -->
+  <text x="189.5" y="187" fill="#7B8290" font-size="10.5" class="ui">預期成交機率 P(FILL|r*)</text>
+  <text x="189.5" y="216" fill="#00C8FF" font-size="22" font-weight="700" class="mono">60.5%</text>
+  <text x="189.5" y="232" fill="#7B8290" font-size="9.5" class="mono">條件預測 3.52%</text>
+
+  <!-- KPI 3 -->
+  <text x="333" y="187" fill="#7B8290" font-size="10.5" class="ui">年化期望報酬 E[R_ann]</text>
+  <text x="333" y="216" fill="#00E676" font-size="21" font-weight="700" class="mono">1.52%/年</text>
+  <text x="333" y="232" fill="#7B8290" font-size="9.5" class="mono">平衡基準 · 1D</text>
+
+  <!-- KPI 4 -->
+  <text x="476.5" y="187" fill="#7B8290" font-size="10.5" class="ui">重疊撮合區間</text>
+  <text x="476.5" y="216" fill="#F5F7FA" font-size="18.5" font-weight="700" class="mono">1.58–3.14%</text>
+  <text x="476.5" y="232" fill="#7B8290" font-size="9.5" class="mono">ASK ∩ BID Δ 1.55%</text>
+
+  <!-- 3 Compact Strategy Cards -->
+  <!-- Conservative -->
+  <rect x="34" y="252" width="184" height="44" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <rect x="34" y="252" width="3" height="44" fill="#00E676"/>
+  <text x="46" y="269" fill="#C4CAD4" font-size="10.5" font-weight="700" class="ui">保守</text>
+  <text x="208" y="269" text-anchor="end" fill="#7B8290" font-size="9.5" class="ui">高成交</text>
+  <text x="46" y="288" font-size="12.5" font-weight="700" class="mono">
+    <tspan fill="#00E676">1.58%</tspan>
+    <tspan fill="#7B8290" font-size="10"> · P 76.4%</tspan>
+  </text>
+
+  <!-- Balanced (Optimal r*) -->
+  <rect x="229" y="252" width="184" height="44" fill="#0E1014" stroke="#FF9800" stroke-width="1.2" class="active-card-border"/>
+  <rect x="229" y="252" width="3" height="44" fill="#FF9800"/>
+  <text x="241" y="269" fill="#FF9800" font-size="10.5" font-weight="700" class="ui">平衡 ★ r*</text>
+  <text x="403" y="269" text-anchor="end" fill="#FF9800" font-size="9.5" class="ui">最佳化</text>
+  <text x="241" y="288" font-size="12.5" font-weight="700" class="mono">
+    <tspan fill="#FF9800">2.57%</tspan>
+    <tspan fill="#C4CAD4" font-size="10"> · ER 1.52%</tspan>
+  </text>
+
+  <!-- Aggressive -->
+  <rect x="424" y="252" width="184" height="44" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <rect x="424" y="252" width="3" height="44" fill="#00C8FF"/>
+  <text x="436" y="269" fill="#C4CAD4" font-size="10.5" font-weight="700" class="ui">積極</text>
+  <text x="598" y="269" text-anchor="end" fill="#7B8290" font-size="9.5" class="ui">追高息</text>
+  <text x="436" y="288" font-size="12.5" font-weight="700" class="mono">
+    <tspan fill="#00C8FF">3.74%</tspan>
+    <tspan fill="#7B8290" font-size="10"> · P 38.8%</tspan>
+  </text>
+
+  <!-- Local CLI Prompt Strip -->
+  <rect x="34" y="308" width="574" height="32" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <text x="46" y="328" font-size="11.5" class="mono">
+    <tspan fill="#FF9800" font-weight="700">$</tspan>
+    <tspan fill="#C4CAD4"> uv run python server.py --port 4174 </tspan>
+    <tspan fill="#00E676">[127.0.0.1:4174]</tspan>
+    <tspan fill="#FF9800" class="cursor"> ▌</tspan>
+  </text>
+
+  <!-- ================= RIGHT PANEL 1: GP LIVE CANDLESTICK & MA20 ================= -->
+  <rect x="626" y="50" width="556" height="118" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <rect x="627" y="51" width="554" height="20" fill="#0E1014"/>
+  <line x1="627" y1="71" x2="1181" y2="71" stroke="#1F2630" stroke-width="1"/>
+
+  <rect x="633" y="54" width="22" height="14" fill="#FF9800"/>
+  <text x="644" y="64.5" text-anchor="middle" fill="#0A0D12" font-size="9.5" font-weight="800" class="mono">GP</text>
+  <text x="662" y="64.5" fill="#FF9800" font-size="10.5" font-weight="700" class="ui">日K × MA20 同步走勢 (3105 · 252D)</text>
+  <text x="1172" y="64.5" text-anchor="end" font-size="9.5" class="mono">
+    <tspan fill="#F23645">■ UP</tspan>
+    <tspan fill="#7B8290"> </tspan>
+    <tspan fill="#089981">■ DN</tspan>
+    <tspan fill="#7B8290"> </tspan>
+    <tspan fill="#FF9800">— MA20</tspan>
+  </text>
+
+  <!-- GP Horizontal Grid & Axis -->
+  <line x1="634" y1="92"  x2="1142" y2="92"  stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <line x1="634" y1="116" x2="1142" y2="116" stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <line x1="634" y1="140" x2="1142" y2="140" stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <text x="1147" y="95"  fill="#7B8290" font-size="9" class="mono">612</text>
+  <text x="1147" y="119" fill="#7B8290" font-size="9" class="mono">526</text>
+  <text x="1147" y="143" fill="#7B8290" font-size="9" class="mono">440</text>
+
+  <!-- Ghost Candlestick & MA20 Layer (Always visible subtle context) -->
+  <g opacity="0.34">
+    <g stroke-width="1.2">
+      <line x1="646" y1="138" x2="646" y2="152" stroke="#F23645"/><rect x="642" y="141" width="8" height="8" fill="#F23645"/>
+      <line x1="666" y1="133" x2="666" y2="148" stroke="#F23645"/><rect x="662" y="136" width="8" height="7" fill="#F23645"/>
+      <line x1="686" y1="135" x2="686" y2="147" stroke="#089981"/><rect x="682" y="137" width="8" height="6" fill="#089981"/>
+      <line x1="706" y1="126" x2="706" y2="142" stroke="#F23645"/><rect x="702" y="129" width="8" height="9" fill="#F23645"/>
+      <line x1="726" y1="118" x2="726" y2="134" stroke="#F23645"/><rect x="722" y="121" width="8" height="9" fill="#F23645"/>
+      <line x1="746" y1="114" x2="746" y2="128" stroke="#089981"/><rect x="742" y="117" width="8" height="7" fill="#089981"/>
+      <line x1="766" y1="103" x2="766" y2="122" stroke="#F23645"/><rect x="762" y="106" width="8" height="11" fill="#F23645"/>
+      <line x1="786" y1="92"  x2="786" y2="112" stroke="#F23645"/><rect x="782" y="96"  width="8" height="12" fill="#F23645"/>
+      <line x1="806" y1="95"  x2="806" y2="110" stroke="#089981"/><rect x="802" y="98"  width="8" height="8" fill="#089981"/>
+      <line x1="826" y1="84"  x2="826" y2="103" stroke="#F23645"/><rect x="822" y="87"  width="8" height="11" fill="#F23645"/>
+      <line x1="846" y1="88"  x2="846" y2="105" stroke="#089981"/><rect x="842" y="91"  width="8" height="9" fill="#089981"/>
+      <line x1="866" y1="97"  x2="866" y2="114" stroke="#089981"/><rect x="862" y="100" width="8" height="10" fill="#089981"/>
+      <line x1="886" y1="106" x2="886" y2="124" stroke="#089981"/><rect x="882" y="109" width="8" height="10" fill="#089981"/>
+      <line x1="906" y1="112" x2="906" y2="129" stroke="#F23645"/><rect x="902" y="116" width="8" height="8" fill="#F23645"/>
+      <line x1="926" y1="118" x2="926" y2="136" stroke="#089981"/><rect x="922" y="121" width="8" height="10" fill="#089981"/>
+      <line x1="946" y1="122" x2="946" y2="138" stroke="#089981"/><rect x="942" y="125" width="8" height="8" fill="#089981"/>
+      <line x1="966" y1="114" x2="966" y2="131" stroke="#F23645"/><rect x="962" y="117" width="8" height="9" fill="#F23645"/>
+      <line x1="986" y1="104" x2="986" y2="121" stroke="#F23645"/><rect x="982" y="107" width="8" height="10" fill="#F23645"/>
+      <line x1="1006" y1="96" x2="1006" y2="114" stroke="#F23645"/><rect x="1002" y="99" width="8" height="10" fill="#F23645"/>
+      <line x1="1026" y1="99" x2="1026" y2="115" stroke="#089981"/><rect x="1022" y="102" width="8" height="8" fill="#089981"/>
+      <line x1="1046" y1="89" x2="1046" y2="107" stroke="#F23645"/><rect x="1042" y="92" width="8" height="10" fill="#F23645"/>
+      <line x1="1066" y1="81" x2="1066" y2="99"  stroke="#F23645"/><rect x="1062" y="85" width="8" height="9" fill="#F23645"/>
+      <line x1="1086" y1="85" x2="1086" y2="104" stroke="#089981"/><rect x="1082" y="88" width="8" height="11" fill="#089981"/>
+      <line x1="1106" y1="92" x2="1106" y2="111" stroke="#089981"/><rect x="1102" y="96" width="8" height="10" fill="#089981"/>
+      <line x1="1126" y1="98" x2="1126" y2="118" stroke="#089981"/><rect x="1122" y="102" width="8" height="11" fill="#089981"/>
+    </g>
+    <path d="M 646 146 C 706 138, 766 112, 826 100 C 876 92, 916 124, 966 121 C 1016 116, 1066 94, 1126 104" fill="none" stroke="#FF9800" stroke-width="1.5"/>
+  </g>
+
+  <!-- Live Animated Candlestick & MA20 Layer -->
+  <g clip-path="url(#candleReveal)">
+    <g stroke-width="1.2">
+      <line x1="646" y1="138" x2="646" y2="152" stroke="#F23645"/><rect x="642" y="141" width="8" height="8" fill="#F23645"/>
+      <line x1="666" y1="133" x2="666" y2="148" stroke="#F23645"/><rect x="662" y="136" width="8" height="7" fill="#F23645"/>
+      <line x1="686" y1="135" x2="686" y2="147" stroke="#089981"/><rect x="682" y="137" width="8" height="6" fill="#089981"/>
+      <line x1="706" y1="126" x2="706" y2="142" stroke="#F23645"/><rect x="702" y="129" width="8" height="9" fill="#F23645"/>
+      <line x1="726" y1="118" x2="726" y2="134" stroke="#F23645"/><rect x="722" y="121" width="8" height="9" fill="#F23645"/>
+      <line x1="746" y1="114" x2="746" y2="128" stroke="#089981"/><rect x="742" y="117" width="8" height="7" fill="#089981"/>
+      <line x1="766" y1="103" x2="766" y2="122" stroke="#F23645"/><rect x="762" y="106" width="8" height="11" fill="#F23645"/>
+      <line x1="786" y1="92"  x2="786" y2="112" stroke="#F23645"/><rect x="782" y="96"  width="8" height="12" fill="#F23645"/>
+      <line x1="806" y1="95"  x2="806" y2="110" stroke="#089981"/><rect x="802" y="98"  width="8" height="8" fill="#089981"/>
+      <line x1="826" y1="84"  x2="826" y2="103" stroke="#F23645"/><rect x="822" y="87"  width="8" height="11" fill="#F23645"/>
+      <line x1="846" y1="88"  x2="846" y2="105" stroke="#089981"/><rect x="842" y="91"  width="8" height="9" fill="#089981"/>
+      <line x1="866" y1="97"  x2="866" y2="114" stroke="#089981"/><rect x="862" y="100" width="8" height="10" fill="#089981"/>
+      <line x1="886" y1="106" x2="886" y2="124" stroke="#089981"/><rect x="882" y="109" width="8" height="10" fill="#089981"/>
+      <line x1="906" y1="112" x2="906" y2="129" stroke="#F23645"/><rect x="902" y="116" width="8" height="8" fill="#F23645"/>
+      <line x1="926" y1="118" x2="926" y2="136" stroke="#089981"/><rect x="922" y="121" width="8" height="10" fill="#089981"/>
+      <line x1="946" y1="122" x2="946" y2="138" stroke="#089981"/><rect x="942" y="125" width="8" height="8" fill="#089981"/>
+      <line x1="966" y1="114" x2="966" y2="131" stroke="#F23645"/><rect x="962" y="117" width="8" height="9" fill="#F23645"/>
+      <line x1="986" y1="104" x2="986" y2="121" stroke="#F23645"/><rect x="982" y="107" width="8" height="10" fill="#F23645"/>
+      <line x1="1006" y1="96" x2="1006" y2="114" stroke="#F23645"/><rect x="1002" y="99" width="8" height="10" fill="#F23645"/>
+      <line x1="1026" y1="99" x2="1026" y2="115" stroke="#089981"/><rect x="1022" y="102" width="8" height="8" fill="#089981"/>
+      <line x1="1046" y1="89" x2="1046" y2="107" stroke="#F23645"/><rect x="1042" y="92" width="8" height="10" fill="#F23645"/>
+      <line x1="1066" y1="81" x2="1066" y2="99"  stroke="#F23645"/><rect x="1062" y="85" width="8" height="9" fill="#F23645"/>
+      <line x1="1086" y1="85" x2="1086" y2="104" stroke="#089981"/><rect x="1082" y="88" width="8" height="11" fill="#089981"/>
+      <line x1="1106" y1="92" x2="1106" y2="111" stroke="#089981"/><rect x="1102" y="96" width="8" height="10" fill="#089981"/>
+      <g class="live-candle">
+        <line x1="1126" y1="98" x2="1126" y2="118" stroke="#089981"/><rect x="1122" y="102" width="8" height="11" fill="#089981"/>
+      </g>
+    </g>
+    <path d="M 646 146 C 706 138, 766 112, 826 100 C 876 92, 916 124, 966 121 C 1016 116, 1066 94, 1126 104" fill="none" stroke="#FF9800" stroke-width="1.8" pathLength="100" class="curve-draw"/>
+  </g>
+
+  <!-- ================= RIGHT PANEL 2: OVLP E[R_ann] vs P(FILL|r) ================= -->
+  <rect x="626" y="176" width="556" height="172" fill="#060708" stroke="#1F2630" stroke-width="1"/>
+  <rect x="627" y="177" width="554" height="20" fill="#0E1014"/>
+  <line x1="627" y1="197" x2="1181" y2="197" stroke="#1F2630" stroke-width="1"/>
+
+  <rect x="633" y="180" width="34" height="14" fill="#FF9800"/>
+  <text x="650" y="190.5" text-anchor="middle" fill="#0A0D12" font-size="9.5" font-weight="800" class="mono">OVLP</text>
+  <text x="674" y="190.5" fill="#FF9800" font-size="10.5" font-weight="700" class="ui">供需撮合曲線: P(FILL | r) vs E[R_ann(r)]</text>
+  <text x="1172" y="190.5" text-anchor="end" font-size="9.5" class="mono">
+    <tspan fill="#00C8FF">— P(FILL|r)</tspan>
+    <tspan fill="#7B8290">  </tspan>
+    <tspan fill="#FF9800">— E[R_ann]</tspan>
+  </text>
+
+  <!-- OVLP Grid & Axes -->
+  <line x1="664" y1="210" x2="1138" y2="210" stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <line x1="664" y1="248" x2="1138" y2="248" stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <line x1="664" y1="286" x2="1138" y2="286" stroke="#1F2630" stroke-width="0.7" stroke-dasharray="2,3"/>
+  <line x1="664" y1="324" x2="1138" y2="324" stroke="#1F2630" stroke-width="1"/>
+
+  <!-- Left Y Axis (P(FILL|r) Cyan) -->
+  <text x="659" y="213" text-anchor="end" fill="#00C8FF" font-size="9" class="mono">100%</text>
+  <text x="659" y="251" text-anchor="end" fill="#00C8FF" font-size="9" class="mono">66%</text>
+  <text x="659" y="289" text-anchor="end" fill="#00C8FF" font-size="9" class="mono">33%</text>
+  <text x="659" y="327" text-anchor="end" fill="#00C8FF" font-size="9" class="mono">0%</text>
+
+  <!-- Right Y Axis (E[R_ann] Amber) -->
+  <text x="1144" y="213" fill="#FF9800" font-size="9" class="mono">1.8%</text>
+  <text x="1144" y="251" fill="#FF9800" font-size="9" class="mono">1.2%</text>
+  <text x="1144" y="289" fill="#FF9800" font-size="9" class="mono">0.6%</text>
+  <text x="1144" y="327" fill="#FF9800" font-size="9" class="mono">0.0%</text>
+
+  <!-- Overlap Band (1.58% - 3.14%) -->
+  <rect x="766" y="204" width="170" height="120" fill="url(#ovlpHatch)"/>
+  <line x1="766" y1="204" x2="766" y2="324" stroke="#00E676" stroke-width="1" stroke-dasharray="3,3" opacity="0.65"/>
+  <line x1="936" y1="204" x2="936" y2="324" stroke="#FF9800" stroke-width="1" stroke-dasharray="3,3" opacity="0.45"/>
+
+  <!-- Subtle SBL Distribution Histogram Bars -->
+  <g fill="#26303D" opacity="0.55">
+    <rect x="676" y="314" width="14" height="10"/>
+    <rect x="694" y="308" width="14" height="16"/>
+    <rect x="712" y="302" width="14" height="22"/>
+    <rect x="730" y="310" width="14" height="14"/>
+    <rect x="748" y="305" width="14" height="19"/>
+    <rect x="766" y="294" width="14" height="30"/>
+    <rect x="784" y="286" width="14" height="38"/>
+    <rect x="802" y="276" width="14" height="48"/>
+    <rect x="820" y="264" width="14" height="60"/>
+    <rect x="838" y="252" width="14" height="72"/>
+    <rect x="856" y="242" width="14" height="82"/>
+    <rect x="874" y="236" width="14" height="88" fill="#FF9800" opacity="0.28"/>
+    <rect x="892" y="246" width="14" height="78"/>
+    <rect x="910" y="260" width="14" height="64"/>
+    <rect x="928" y="276" width="14" height="48"/>
+    <rect x="946" y="290" width="14" height="34"/>
+    <rect x="964" y="302" width="14" height="22"/>
+    <rect x="982" y="310" width="14" height="14"/>
+    <rect x="1000" y="316" width="14" height="8"/>
+  </g>
+
+  <!-- Vertical Optimal r* Guideline -->
+  <line x1="876" y1="204" x2="876" y2="324" stroke="#FF9800" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <rect x="843" y="201" width="66" height="15" rx="1" fill="#0E1014" stroke="#FF9800" stroke-width="0.9"/>
+  <text x="876" y="211.5" text-anchor="middle" fill="#FF9800" font-size="9" font-weight="700" class="mono">r* 2.57%</text>
+
+  <!-- E[R_ann] Area Fill -->
+  <path d="M 666 306 C 728 292, 816 224, 876 224 C 936 224, 1030 256, 1138 298 L 1138 324 L 666 324 Z" fill="url(#erFillGrad)"/>
+
+  <!-- Ghost Curves (Always Visible Base) -->
+  <path d="M 666 212 C 740 222, 810 238, 876 253 C 945 269, 1035 292, 1138 308" fill="none" stroke="#00C8FF" stroke-width="1.6" opacity="0.35"/>
+  <path d="M 666 306 C 728 292, 816 224, 876 224 C 936 224, 1030 256, 1138 298" fill="none" stroke="#FF9800" stroke-width="1.8" opacity="0.36"/>
+
+  <!-- Live-Drawing P(FILL|r) Cyan Curve -->
+  <path d="M 666 212 C 740 222, 810 238, 876 253 C 945 269, 1035 292, 1138 308" fill="none" stroke="#00C8FF" stroke-width="2.2" stroke-linecap="round" pathLength="100" filter="url(#softGlow)" class="curve-draw-delay"/>
+
+  <!-- Live-Drawing E[R_ann] Amber Curve -->
+  <path d="M 666 306 C 728 292, 816 224, 876 224 C 936 224, 1030 256, 1138 298" fill="none" stroke="#FF9800" stroke-width="2.4" stroke-linecap="round" pathLength="100" filter="url(#softGlow)" class="curve-draw"/>
+
+  <!-- Stationary P(FILL|r*) Cyan Node & Optimal r* Peak Node -->
+  <circle cx="876" cy="253" r="3.5" fill="#00C8FF" stroke="#0A0D12" stroke-width="1.2"/>
+  <circle cx="876" cy="224" r="6.5" fill="none" stroke="#FF9800" stroke-width="1.4" class="peak-ring"/>
+  <circle cx="876" cy="224" r="3.8" fill="#FF9800" stroke="#0A0D12" stroke-width="1.2"/>
+
+  <!-- Glowing Moving Pulse Dot Tracing E[R_ann] Curve & Dwelling at r* Peak -->
+  <g filter="url(#dotGlow)">
+    <circle cx="0" cy="0" r="8" fill="#FF9800" fill-opacity="0.38"/>
+    <circle cx="0" cy="0" r="4.2" fill="#FFF3D6" stroke="#FF9800" stroke-width="1.6"/>
+    <animateMotion
+      path="M 666 306 C 728 292, 816 224, 876 224 C 936 224, 1030 256, 1138 298"
+      dur="6s"
+      repeatCount="indefinite"
+      keyPoints="0;0.455;0.455;1;0"
+      keyTimes="0;0.34;0.64;0.90;1"
+      calcMode="spline"
+      keySplines="0.4 0 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+  </g>
+
+  <!-- X-Axis Labels -->
+  <text x="666"  y="339" fill="#7B8290" font-size="9" class="mono">0.5%</text>
+  <text x="766"  y="339" text-anchor="middle" fill="#00E676" font-size="9" class="mono">1.58% 保守</text>
+  <text x="876"  y="339" text-anchor="middle" fill="#FF9800" font-size="9" font-weight="700" class="mono">2.57% r*</text>
+  <text x="986"  y="339" text-anchor="middle" fill="#00C8FF" font-size="9" class="mono">3.74% 積極</text>
+  <text x="1138" y="339" text-anchor="end" fill="#7B8290" font-size="9" class="mono">5.6%</text>
+</svg>

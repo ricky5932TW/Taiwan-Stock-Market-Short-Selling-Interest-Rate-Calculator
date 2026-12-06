@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 210" width="1200" height="210" role="img" aria-label="Bloomberg Strategy Radar Comparison">
+  <defs>
+    <linearGradient id="panelBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D1219"/>
+      <stop offset="100%" stop-color="#0A0D12"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#121822"/>
+      <stop offset="100%" stop-color="#0E131B"/>
+    </linearGradient>
+    <linearGradient id="optCardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#191612"/>
+      <stop offset="100%" stop-color="#0F1319"/>
+    </linearGradient>
+    <linearGradient id="shimmerCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#00C8FF" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#00C8FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shimmerAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF9800" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#FFE082" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#FF9800" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sweepRule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF9800" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#FF9800" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#00C8FF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="bar1P"><rect x="30" y="114" width="265.9" height="6" rx="3"/></clipPath>
+    <clipPath id="bar1E"><rect x="30" y="144" width="272.2" height="6" rx="3"/></clipPath>
+    <clipPath id="bar2P"><rect x="426" y="114" width="210.5" height="6" rx="3"/></clipPath>
+    <clipPath id="bar2E"><rect x="426" y="144" width="348.0" height="6" rx="3"/></clipPath>
+    <clipPath id="bar3P"><rect x="822" y="114" width="135.0" height="6" rx="3"/></clipPath>
+    <clipPath id="bar3E"><rect x="822" y="144" width="318.2" height="6" rx="3"/></clipPath>
+    <style>
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      .sans {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      }
+      .amberGlow {
+        animation: amberPulse 2.4s ease-in-out infinite;
+      }
+      @keyframes amberPulse {
+        0%, 100% { stroke-opacity: 1; stroke-width: 1.6; }
+        50% { stroke-opacity: 0.42; stroke-width: 1.2; }
+      }
+      .amberHalo {
+        animation: haloPulse 2.4s ease-in-out infinite;
+      }
+      @keyframes haloPulse {
+        0%, 100% { stroke-opacity: 0.28; }
+        50% { stroke-opacity: 0.04; }
+      }
+      .dotBeat {
+        animation: beat 1.8s ease-in-out infinite;
+      }
+      @keyframes beat {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="0.5" y="0.5" width="1199" height="209" rx="8" fill="url(#panelBg)" stroke="#1F2630" stroke-width="1"/>
+
+  <!-- Top Header Strip -->
+  <rect x="1" y="1" width="1198" height="30" rx="7" fill="#10161F"/>
+  <line x1="1" y1="31" x2="1199" y2="31" stroke="#1F2630" stroke-width="1"/>
+  <rect x="14" y="8" width="42" height="16" rx="3" fill="#FF9800"/>
+  <text x="35" y="19.5" text-anchor="middle" class="mono" fill="#0A0D12" font-size="10" font-weight="800">STRAT</text>
+  <text x="66" y="20" class="sans" fill="#E6EDF3" font-size="12" font-weight="700">三組量化策略評估矩陣</text>
+  <text x="206" y="20" class="mono" fill="#7D8590" font-size="11">· P(FILL|r) vs E[R_ann]</text>
+  <text x="1184" y="20" text-anchor="end" class="mono" fill="#8B949E" font-size="11">TARGET 3105 · H = 1D · DISCOUNT 90%</text>
+
+  <!-- Subtle Sweeping Scanner on Header Divider -->
+  <rect x="-180" y="30" width="180" height="2" fill="url(#sweepRule)">
+    <animate attributeName="x" from="-180" to="1200" dur="4.2s" repeatCount="indefinite"/>
+  </rect>
+
+  <!-- ================= CARD 1: CONSERVATIVE ================= -->
+  <g>
+    <rect x="14" y="42" width="380" height="154" rx="6" fill="url(#cardBg)" stroke="#1F2630" stroke-width="1"/>
+    <rect x="14" y="42" width="3" height="154" rx="1.5" fill="#00E676"/>
+
+    <!-- Header -->
+    <text x="30" y="65" class="sans" fill="#E6EDF3" font-size="15" font-weight="700">保守</text>
+    <rect x="74" y="51" width="54" height="18" rx="3" fill="#0D261D" stroke="#00E676" stroke-opacity="0.4" stroke-width="1"/>
+    <text x="101" y="63.5" text-anchor="middle" class="sans" fill="#00E676" font-size="10.5" font-weight="600">高成交</text>
+    <text x="378" y="64" text-anchor="end" class="mono" fill="#8B949E" font-size="11">ER <tspan fill="#E6EDF3" font-weight="700">1.19%/年</tspan></text>
+
+    <!-- Primary Rate -->
+    <text x="30" y="92" class="mono" fill="#00E676" font-size="23" font-weight="800">1.58%</text>
+    <text x="115" y="90" class="sans" fill="#7D8590" font-size="11">掛單利率</text>
+    <text x="378" y="90" text-anchor="end" class="mono" fill="#00C8FF" font-size="12" font-weight="700">成交 76.4%</text>
+
+    <!-- Bar 1: Fill Probability (76.4%) -->
+    <text x="30" y="109" class="mono" fill="#7D8590" font-size="9.5">P(FILL | r) 成交確定性</text>
+    <rect x="30" y="114" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="30" y="114" width="265.9" height="6" rx="3" fill="#00C8FF"/>
+    <g clip-path="url(#bar1P)">
+      <rect x="-40" y="114" width="56" height="6" fill="url(#shimmerCyan)">
+        <animate attributeName="x" from="-40" to="390" dur="2.8s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Bar 2: Annualized Expected Return (1.19 / 1.52 = 78.3%) -->
+    <text x="30" y="139" class="mono" fill="#7D8590" font-size="9.5">E[R_ann] 年化期望報酬比</text>
+    <rect x="30" y="144" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="30" y="144" width="272.2" height="6" rx="3" fill="#FF9800" fill-opacity="0.72"/>
+    <g clip-path="url(#bar1E)">
+      <rect x="-40" y="144" width="56" height="6" fill="url(#shimmerAmber)">
+        <animate attributeName="x" from="-40" to="390" dur="3.4s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Sweeping Payoff Indicator Track -->
+    <line x1="30" y1="173" x2="378" y2="173" stroke="#1F2630" stroke-width="2" stroke-linecap="round"/>
+    <line x1="30" y1="173" x2="122" y2="173" stroke="#00E676" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="122" cy="173" r="4" fill="#00E676"/>
+    <circle cx="122" cy="173" r="7" fill="none" stroke="#00E676" stroke-width="1" opacity="0.5">
+      <animate attributeName="r" values="4;10;4" dur="2.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.7;0;0.7" dur="2.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="30" y="188" class="mono" fill="#6E7681" font-size="9">0.1%</text>
+    <text x="122" y="188" text-anchor="middle" class="mono" fill="#00E676" font-size="9.5" font-weight="700">▲ 1.58%</text>
+    <text x="378" y="188" text-anchor="end" class="mono" fill="#6E7681" font-size="9">5.6%</text>
+  </g>
+
+  <!-- ================= CARD 2: BALANCED OPTIMAL r* ================= -->
+  <g>
+    <!-- Pulsing Outer Amber Glow -->
+    <rect x="408" y="40" width="384" height="158" rx="8" fill="none" stroke="#FF9800" stroke-width="3" class="amberHalo"/>
+    <rect x="410" y="42" width="380" height="154" rx="6" fill="url(#optCardBg)" stroke="#FF9800" class="amberGlow"/>
+    <rect x="410" y="42" width="3.5" height="154" rx="1.5" fill="#FF9800"/>
+
+    <!-- Header -->
+    <text x="426" y="65" class="sans" fill="#FF9800" font-size="15" font-weight="800">平衡 ★ 最佳 r*</text>
+    <rect x="556" y="51" width="68" height="18" rx="3" fill="#FF9800"/>
+    <text x="590" y="63.5" text-anchor="middle" class="mono" fill="#0A0D12" font-size="10" font-weight="800">MAX E[R]</text>
+    <text x="774" y="64" text-anchor="end" class="mono" fill="#8B949E" font-size="11">ER <tspan fill="#FF9800" font-weight="800">1.52%/年</tspan></text>
+
+    <!-- Primary Rate -->
+    <text x="426" y="92" class="mono" fill="#FF9800" font-size="24" font-weight="800">2.57%</text>
+    <text x="515" y="90" class="sans" fill="#C9D1D9" font-size="11">最佳掛單</text>
+    <text x="774" y="90" text-anchor="end" class="mono" fill="#00C8FF" font-size="12" font-weight="700">成交 60.5%</text>
+
+    <!-- Bar 1: Fill Probability (60.5%) -->
+    <text x="426" y="109" class="mono" fill="#9AA4B2" font-size="9.5">P(FILL | r*) 黃金平衡點</text>
+    <rect x="426" y="114" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="426" y="114" width="210.5" height="6" rx="3" fill="#00C8FF"/>
+    <g clip-path="url(#bar2P)">
+      <rect x="360" y="114" width="60" height="6" fill="url(#shimmerCyan)">
+        <animate attributeName="x" from="360" to="780" dur="2.4s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Bar 2: Annualized Expected Return (1.52 / 1.52 = 100%) -->
+    <text x="426" y="139" class="mono" fill="#FF9800" font-size="9.5" font-weight="700">E[R_ann] 100% 期望峰值</text>
+    <rect x="426" y="144" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="426" y="144" width="348" height="6" rx="3" fill="#FF9800"/>
+    <g clip-path="url(#bar2E)">
+      <rect x="360" y="144" width="76" height="6" fill="url(#shimmerAmber)">
+        <animate attributeName="x" from="360" to="790" dur="2.0s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Sweeping Payoff Indicator Track -->
+    <line x1="426" y1="173" x2="774" y2="173" stroke="#26303D" stroke-width="2" stroke-linecap="round"/>
+    <line x1="426" y1="173" x2="582" y2="173" stroke="#FF9800" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="582" cy="173" r="4.5" fill="#FF9800"/>
+    <circle cx="582" cy="173" r="8" fill="none" stroke="#FF9800" stroke-width="1.2">
+      <animate attributeName="r" values="4.5;11;4.5" dur="1.8s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.9;0;0.9" dur="1.8s" repeatCount="indefinite"/>
+    </circle>
+    <text x="426" y="188" class="mono" fill="#6E7681" font-size="9">0.1%</text>
+    <text x="582" y="188" text-anchor="middle" class="mono" fill="#FF9800" font-size="9.5" font-weight="700">★ PEAK 2.57%</text>
+    <text x="774" y="188" text-anchor="end" class="mono" fill="#6E7681" font-size="9">5.6%</text>
+  </g>
+
+  <!-- ================= CARD 3: AGGRESSIVE ================= -->
+  <g>
+    <rect x="806" y="42" width="380" height="154" rx="6" fill="url(#cardBg)" stroke="#1F2630" stroke-width="1"/>
+    <rect x="806" y="42" width="3" height="154" rx="1.5" fill="#D946EF"/>
+
+    <!-- Header -->
+    <text x="822" y="65" class="sans" fill="#E6EDF3" font-size="15" font-weight="700">積極</text>
+    <rect x="866" y="51" width="54" height="18" rx="3" fill="#2A1230" stroke="#D946EF" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="893" y="63.5" text-anchor="middle" class="sans" fill="#D946EF" font-size="10.5" font-weight="600">追高息</text>
+    <text x="1170" y="64" text-anchor="end" class="mono" fill="#8B949E" font-size="11">ER <tspan fill="#E6EDF3" font-weight="700">1.39%/年</tspan></text>
+
+    <!-- Primary Rate -->
+    <text x="822" y="92" class="mono" fill="#D946EF" font-size="23" font-weight="800">3.74%</text>
+    <text x="907" y="90" class="sans" fill="#7D8590" font-size="11">掛單利率</text>
+    <text x="1170" y="90" text-anchor="end" class="mono" fill="#00C8FF" font-size="12" font-weight="700">成交 38.8%</text>
+
+    <!-- Bar 1: Fill Probability (38.8%) -->
+    <text x="822" y="109" class="mono" fill="#7D8590" font-size="9.5">P(FILL | r) 需等待媒合</text>
+    <rect x="822" y="114" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="822" y="114" width="135.0" height="6" rx="3" fill="#00C8FF" fill-opacity="0.85"/>
+    <g clip-path="url(#bar3P)">
+      <rect x="760" y="114" width="56" height="6" fill="url(#shimmerCyan)">
+        <animate attributeName="x" from="760" to="1180" dur="3.0s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Bar 2: Annualized Expected Return (1.39 / 1.52 = 91.4%) -->
+    <text x="822" y="139" class="mono" fill="#7D8590" font-size="9.5">E[R_ann] 年化期望報酬比</text>
+    <rect x="822" y="144" width="348" height="6" rx="3" fill="#19212C"/>
+    <rect x="822" y="144" width="318.2" height="6" rx="3" fill="#D946EF" fill-opacity="0.82"/>
+    <g clip-path="url(#bar3E)">
+      <rect x="760" y="144" width="56" height="6" fill="url(#shimmerAmber)">
+        <animate attributeName="x" from="760" to="1180" dur="3.1s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- Sweeping Payoff Indicator Track -->
+    <line x1="822" y1="173" x2="1170" y2="173" stroke="#1F2630" stroke-width="2" stroke-linecap="round"/>
+    <line x1="822" y1="173" x2="1052" y2="173" stroke="#D946EF" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="1052" cy="173" r="4" fill="#D946EF"/>
+    <circle cx="1052" cy="173" r="7" fill="none" stroke="#D946EF" stroke-width="1" opacity="0.5">
+      <animate attributeName="r" values="4;10;4" dur="2.5s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.7;0;0.7" dur="2.5s" repeatCount="indefinite"/>
+    </circle>
+    <text x="822" y="188" class="mono" fill="#6E7681" font-size="9">0.1%</text>
+    <text x="1052" y="188" text-anchor="middle" class="mono" fill="#D946EF" font-size="9.5" font-weight="700">▲ 3.74%</text>
+    <text x="1170" y="188" text-anchor="end" class="mono" fill="#6E7681" font-size="9">5.6%</text>
+  </g>
+</svg>

@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 44" width="1200" height="44" role="img" aria-label="Live Taiwan SBL Ticker Tape">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D1219"/>
+      <stop offset="100%" stop-color="#0A0D12"/>
+    </linearGradient>
+    <linearGradient id="leftFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0A0D12" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#0A0D12" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rightFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0A0D12" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#0A0D12" stop-opacity="1"/>
+    </linearGradient>
+    <clipPath id="tapeClip">
+      <rect x="116" y="1" width="1082" height="42" rx="4"/>
+    </clipPath>
+    <style>
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      .sans {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      }
+      .sym { fill: #E6EDF3; font-size: 13px; font-weight: 700; letter-spacing: 0.4px; }
+      .lbl { fill: #7D8590; font-size: 11px; font-weight: 600; }
+      .rate { fill: #FF9800; font-size: 13px; font-weight: 700; }
+      .prob { fill: #00C8FF; font-size: 13px; font-weight: 700; }
+      .sep { stroke: #1F2630; stroke-width: 1; }
+      .pulseDot {
+        animation: livePulse 2s ease-in-out infinite;
+      }
+      @keyframes livePulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+    </style>
+
+    <!-- One seamless 1440px cycle (6 x 240px items) -->
+    <g id="tickerCycle">
+      <!-- 1: 3105 -->
+      <g transform="translate(0,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#FF9800"/>
+        <text x="30" y="26" class="mono sym">3105</text>
+        <text x="74" y="26" class="mono lbl">r*</text>
+        <text x="93" y="26" class="mono rate">2.57%</text>
+        <text x="148" y="26" class="mono lbl">P</text>
+        <text x="162" y="26" class="mono prob">60.5%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+      <!-- 2: 2330 -->
+      <g transform="translate(240,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#00E676"/>
+        <text x="30" y="26" class="mono sym">2330</text>
+        <text x="74" y="26" class="mono lbl">r*</text>
+        <text x="93" y="26" class="mono rate">0.85%</text>
+        <text x="148" y="26" class="mono lbl">P</text>
+        <text x="162" y="26" class="mono prob">78.2%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+      <!-- 3: 2317 -->
+      <g transform="translate(480,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#00C8FF"/>
+        <text x="30" y="26" class="mono sym">2317</text>
+        <text x="74" y="26" class="mono lbl">r*</text>
+        <text x="93" y="26" class="mono rate">1.12%</text>
+        <text x="148" y="26" class="mono lbl">P</text>
+        <text x="162" y="26" class="mono prob">72.0%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+      <!-- 4: 2454 -->
+      <g transform="translate(720,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#00C8FF"/>
+        <text x="30" y="26" class="mono sym">2454</text>
+        <text x="74" y="26" class="mono lbl">r*</text>
+        <text x="93" y="26" class="mono rate">1.45%</text>
+        <text x="148" y="26" class="mono lbl">P</text>
+        <text x="162" y="26" class="mono prob">68.4%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+      <!-- 5: 2603 -->
+      <g transform="translate(960,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#D946EF"/>
+        <text x="30" y="26" class="mono sym">2603</text>
+        <text x="74" y="26" class="mono lbl">r*</text>
+        <text x="93" y="26" class="mono rate">3.20%</text>
+        <text x="148" y="26" class="mono lbl">P</text>
+        <text x="162" y="26" class="mono prob">54.1%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+      <!-- 6: 00878 -->
+      <g transform="translate(1200,0)">
+        <circle cx="18" cy="22" r="3.5" fill="#00E676"/>
+        <text x="30" y="26" class="mono sym">00878</text>
+        <text x="82" y="26" class="mono lbl">r*</text>
+        <text x="100" y="26" class="mono rate">0.62%</text>
+        <text x="154" y="26" class="mono lbl">P</text>
+        <text x="168" y="26" class="mono prob">81.5%</text>
+        <line x1="239" y1="10" x2="239" y2="34" class="sep"/>
+      </g>
+    </g>
+  </defs>
+
+  <!-- Outer Terminal Frame -->
+  <rect x="0.5" y="0.5" width="1199" height="43" rx="6" fill="url(#bgGrad)" stroke="#1F2630" stroke-width="1"/>
+
+  <!-- Scrolling Marquee Track -->
+  <g clip-path="url(#tapeClip)">
+    <g transform="translate(116,0)">
+      <g>
+        <use href="#tickerCycle" x="0" y="0"/>
+        <use href="#tickerCycle" x="1440" y="0"/>
+        <animateTransform attributeName="transform" type="translate" from="0 0" to="-1440 0" dur="28s" repeatCount="indefinite"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Edge Fade Overlays -->
+  <rect x="116" y="1" width="36" height="42" fill="url(#leftFade)"/>
+  <rect x="1152" y="1" width="46" height="42" rx="4" fill="url(#rightFade)"/>
+
+  <!-- Left Fixed Terminal Label -->
+  <rect x="1" y="1" width="115" height="42" rx="5" fill="#10161F"/>
+  <line x1="116" y1="6" x2="116" y2="38" stroke="#1F2630" stroke-width="1"/>
+  <circle cx="19" cy="22" r="4" fill="#00E676" class="pulseDot"/>
+  <text x="31" y="26" class="mono" fill="#FF9800" font-size="11.5" font-weight="700" letter-spacing="0.8">SBL TAPE</text>
+</svg>
