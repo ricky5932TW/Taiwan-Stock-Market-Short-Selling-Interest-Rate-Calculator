@@ -149,9 +149,9 @@
   }
 
   function getSelectedHaircut() {
-    if (!els.haircutSelect) return "1.0";
+    if (!els.haircutSelect) return "0.9";
     const val = parseFloat(els.haircutSelect.value);
-    return Number.isFinite(val) ? String(val) : "1.0";
+    return Number.isFinite(val) ? String(val) : "0.9";
   }
 
   function formatSources(sourceObj) {

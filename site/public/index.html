@@ -43,25 +43,13 @@
           <label class="haircut-control mono" for="haircutSelect" title="保守利率折扣（抵銷 max_rate 樂觀偏差）">
             <span class="ctrl-label">折扣</span>
             <select id="haircutSelect" class="t-select mono" aria-label="保守利率折扣（抵銷 max_rate 樂觀偏差）">
-              <option value="1.0" selected>100% 原值</option>
+              <option value="1.0">100% 原值</option>
               <option value="0.95">95%</option>
-              <option value="0.9">90% 建議</option>
+              <option value="0.9" selected>90% 建議</option>
               <option value="0.85">85%</option>
               <option value="0.8">80%</option>
             </select>
           </label>
-
-          <div class="ctrl-sep" aria-hidden="true"></div>
-
-          <div class="horizon-control">
-            <span class="ctrl-label mono">天期</span>
-            <div class="btn-group horizon-btn-group mono" id="horizonTabs" role="group" aria-label="選擇預測等待天期">
-              <button type="button" class="t-btn active" data-horizon="1">1D</button>
-              <button type="button" class="t-btn" data-horizon="3">3D</button>
-              <button type="button" class="t-btn" data-horizon="5">5D</button>
-              <button type="button" class="t-btn" data-horizon="20">20D</button>
-            </div>
-          </div>
         </div>
 
         <div class="terminal-controls">
