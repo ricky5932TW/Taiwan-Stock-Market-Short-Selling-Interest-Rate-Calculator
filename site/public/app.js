@@ -1119,7 +1119,7 @@
     // Track 1: Lender Ask (Conservative .. Aggressive, higher-rate right side)
     ctx.fillStyle = COLORS.accent;
     ctx.textAlign = "right";
-    ctx.fillText("出借方目標 (偏高)", padL - 8, row1Y + 4);
+    ctx.fillText("出借方目標", padL - 8, row1Y + 4);
 
     const lx1 = xOf(Math.min(L.conservative, L.aggressive));
     const lx2 = xOf(Math.max(L.conservative, L.aggressive));
@@ -1159,7 +1159,7 @@
     // Track 2: Borrower Bid WTP (lower-rate left side: market VWAP/P85 .. WTP ceiling)
     ctx.fillStyle = COLORS.cyan;
     ctx.textAlign = "right";
-    ctx.fillText("借入方願付 (偏低)", padL - 8, row2Y + 4);
+    ctx.fillText("借入方願付", padL - 8, row2Y + 4);
 
     const bx1 = xOf(Math.min(B.bid_low, B.bid_high));
     const bx2 = xOf(Math.max(B.bid_low, B.bid_high));
