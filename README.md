@@ -4,7 +4,7 @@
 
 **台股雙向借券最佳掛單利率與成交機率本地推論系統**
 
-輸入台股代號，在本地端即時算出最佳出借利率 `r*` 與成交機率。
+輸入台股代號，在本地端即時算出最佳出借利率。
 
 Everything runs locally. No API keys, no model training, no data leaves your machine.
 
