@@ -6,7 +6,7 @@ in-memory TTL cache, negative cache, UpstreamError degradation, standard-library
 
 Run:
   python server.py
-  python server.py --port 4173
+  python server.py --port 4174
 
 Endpoints:
   GET /                    Static frontend (site/public/index.html)
@@ -50,7 +50,7 @@ from sbl_calc.inference import (
 
 STATIC_DIR = ROOT / "site" / "public"
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 4173
+DEFAULT_PORT = 4174
 CACHE_TTL = 60.0
 INFER_CACHE_TTL = 120.0
 NEGATIVE_CACHE_TTL = 60.0
