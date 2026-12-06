@@ -40,10 +40,12 @@ def test_sections_and_tables():
         df = pd.read_csv(t)
         assert len(df) > 0, f"{t.name} is empty"
 
-    # model_validity.csv has 20 lookback x horizon combos.
+    # model_validity.csv is a 5 lookback x 4 horizon heatmap table (20 cells total).
     mv = pd.read_csv(RESEARCH / "tables" / "model_validity.csv")
-    assert mv.shape[0] == 20, mv.shape
-    assert set(mv.columns) >= {"lookback", "horizon", "improvement_rate"}
+    assert mv.shape == (5, 5), mv.shape
+    assert list(mv.columns) == ["lookback", "1", "3", "5", "20"]
+    assert mv["lookback"].tolist() == [5, 20, 60, 120, 240]
+    assert mv[["1", "3", "5", "20"]].notna().all().all()
 
     # consolidated_results.csv aggregates all key metrics.
     cr = pd.read_csv(RESEARCH / "tables" / "consolidated_results.csv")
@@ -97,7 +99,8 @@ def test_handoff_package():
 
     # All data tables loadable with expected columns.
     mv = pd.read_csv(RESEARCH / "tables" / "model_validity.csv")
-    assert {"lookback", "horizon", "improvement_rate"}.issubset(set(mv.columns))
+    assert {"lookback", "1", "3", "5", "20"}.issubset(set(mv.columns))
+    assert mv.shape == (5, 5)
     ch = pd.read_csv(RESEARCH / "tables" / "cross_horizon.csv")
     assert len(ch) > 0
     ma = pd.read_csv(RESEARCH / "tables" / "model_ablation.csv")
