@@ -38,4 +38,5 @@ packages = ["src/sbl_calc"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = ["--basetemp=.pytest_cache/tmp"]
+# NB: no --basetemp here — it has to exist before pytest starts, which breaks a
+# fresh clone (`.pytest_cache/` is git-ignored). Let pytest use its own temp root.
