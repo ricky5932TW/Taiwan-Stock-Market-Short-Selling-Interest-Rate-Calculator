@@ -1,0 +1,32 @@
+{
+  "checked_cutoffs": [
+    "2023-04-11",
+    "2024-08-05"
+  ],
+  "details": {
+    "checked_horizons": [
+      1,
+      3,
+      5,
+      20
+    ],
+    "checked_lookback_windows": [
+      5,
+      20,
+      60,
+      120,
+      240
+    ],
+    "parity_mismatches": {},
+    "perturbation_failures": {},
+    "target_overlap_columns": []
+  },
+  "leaking_columns": [],
+  "passed": true,
+  "zero_fill_target_violations": {
+    "1d": 0,
+    "20d": 0,
+    "3d": 0,
+    "5d": 0
+  }
+}

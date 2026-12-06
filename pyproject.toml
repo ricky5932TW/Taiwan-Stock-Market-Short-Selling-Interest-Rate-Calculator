@@ -12,6 +12,14 @@ dependencies = [
     "numpy>=2.0",
     "pandas>=2.2",
     "pyarrow>=18.0",
+    # Pre-trained model artifacts (Phase 2 bundle + Phase 3 hazard-rate pipeline).
+    # Pinned to the 1.5.x series the committed models were trained with, so that
+    # unpickling them never triggers InconsistentVersionWarning.
+    "scikit-learn>=1.5,<1.6",
+    "joblib>=1.4",
+    "scipy>=1.13",
+    # Quantile / calibration research figures (src/eval/plots*.py)
+    "matplotlib>=3.9",
 ]
 
 [project.optional-dependencies]

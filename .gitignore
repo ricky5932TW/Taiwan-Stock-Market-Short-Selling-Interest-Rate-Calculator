@@ -12,9 +12,7 @@ __pycache__/
 dist/
 build/
 
-# Local data cache & Parquet outputs
-data/raw/
-data/processed/
+# Large regenerable datasets (ignored by default, overridden below)
 *.parquet
 
 # OS & editor files
@@ -22,3 +20,44 @@ data/processed/
 Thumbs.db
 .vscode/
 .idea/
+
+# ---------------------------------------------------------------------------
+# Internal planning & research artifacts — NOT part of the public alpha release
+# ---------------------------------------------------------------------------
+# GSD phase plans, summaries, UAT and verification logs
+.planning/
+
+# Phase 4 research handoff package (consumed by the external writing agent)
+research/
+
+# LaTeX manuscript draft
+paper/
+
+# Research handoff generators
+scripts/
+
+# Scratch & experiment logs
+scratch/*.log
+scratch/*.txt
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+# Upstream raw caches are always rebuilt from the public TWSE / Yahoo / FinMind APIs.
+data/raw/
+
+# Intermediate training artifacts stay out of git ...
+data/processed/*
+
+# ... but the artifacts required for out-of-the-box live inference (SYST-01/02)
+# are committed on purpose, so a fresh clone can serve /api/infer immediately.
+!data/processed/phase2_model_bundle.joblib
+!data/processed/phase2_model_bundle.manifest.json
+!data/processed/sbl_daily_clean.parquet
+!data/processed/ohlcv.parquet
+!data/processed/stock_margin.parquet
+!data/processed/market_margin.parquet
+!data/processed/walk_forward_splits.json
+!data/processed/dataset_schema_summary.json
+!data/processed/data_quality_report.json
+!data/processed/leakage_audit_report.json

@@ -1,0 +1,87 @@
+{
+  "anomalies": {
+    "calendar_misaligned_margin_rows": 1160,
+    "calendar_misaligned_market_margin_rows": 29,
+    "calendar_misaligned_sbl_rows": 115,
+    "dropped_invalid_symbol": 0,
+    "dropped_missing_cache_path": 0,
+    "dropped_non_finite": 0,
+    "dropped_non_positive_shares": 0,
+    "out_of_bounds_rate_count": 1,
+    "outlier_percentile_threshold": 13.719483,
+    "outlier_rate_count": 137
+  },
+  "generated_at": "2026-12-05T11:11:07.961720+00:00",
+  "missingness_pct": {
+    "market_margin": 0.0,
+    "ohlcv": 0.0,
+    "sbl": 30.0,
+    "stock_margin": 0.0
+  },
+  "rate_bounds_pct": [
+    0.01,
+    20.0
+  ],
+  "row_counts": {
+    "aligned_panel_rows": 38640,
+    "market_margin_input": 995,
+    "ohlcv_input": 38640,
+    "sbl_input": 27163,
+    "sbl_retained": 27048,
+    "stock_margin_input": 39800
+  },
+  "schema": {
+    "aligned_panel": {
+      "asset_type": "str",
+      "close": "float64",
+      "data_source": "str",
+      "has_rate_outlier": "object",
+      "high": "float64",
+      "is_rate_out_of_bounds": "object",
+      "is_rate_outlier": "object",
+      "low": "float64",
+      "margin_balance": "float64",
+      "market": "str",
+      "market_margin_balance_bn": "float64",
+      "market_margin_data_source": "str",
+      "max_rate": "float64",
+      "median_rate": "float64",
+      "min_rate": "float64",
+      "open": "float64",
+      "p75_rate": "float64",
+      "p90_rate": "float64",
+      "short_sale_balance": "float64",
+      "source_cache_path": "str",
+      "symbol": "str",
+      "total_shares": "float64",
+      "trade_count": "float64",
+      "trade_date": "str",
+      "volume": "int64",
+      "vwap_rate": "float64"
+    },
+    "sbl_daily": {
+      "asset_type": "str",
+      "has_rate_outlier": "bool",
+      "is_rate_out_of_bounds": "bool",
+      "is_rate_outlier": "bool",
+      "market": "str",
+      "max_rate": "float64",
+      "median_rate": "float64",
+      "min_rate": "float64",
+      "p75_rate": "float64",
+      "p90_rate": "float64",
+      "source_cache_path": "str",
+      "symbol": "str",
+      "total_shares": "int64",
+      "trade_count": "int64",
+      "trade_date": "str",
+      "vwap_rate": "float64"
+    }
+  },
+  "traceability": {
+    "pass_rate": 1.0,
+    "retained_verified_count": 27048,
+    "untraceable_dropped_count": 0
+  },
+  "trading_calendar_days": 966
+}
