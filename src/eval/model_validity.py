@@ -19,6 +19,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 
 from sbl_calc.features.builder import list_feature_columns
 from sbl_calc.modeling.metrics import multi_horizon_pinball_loss
@@ -101,23 +102,22 @@ def evaluate_cell(
     folds: list[_wf.WalkForwardFold],
     lookback: int,
     horizon: int,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """Evaluate one (lookback, horizon) cell across all Walk-Forward folds.
 
-    For each fold: load the cell's model, predict on the fold's validation
-    rows (strictly out-of-fold), compute Pinball loss vs the three baselines,
-    and record the relative improvement rate. Returns one row per fold plus
-    the OOF predictions aggregated for calibration/PIT.
+    For each fold: clones the cell's model architecture (never mutating the
+    loaded bundle in place), imputes features with fold-local train medians
+    only (zero temporal leakage), fits on the fold's train window, predicts on
+    the fold's strictly Out-of-Fold validation rows, and computes Pinball loss
+    vs the three baselines.
     """
     key = f"L{lookback}_H{horizon}"
     cells = bundle.get("cells", {})
     if key not in cells:
-        return []
+        return {"rows": [], "oof_y": [], "oof_pred": []}
     cell = cells[key]
     model = cell["model"]
-    scaler = cell.get("scaler")
     feature_cols = cell["feature_columns"]
-    medians = cell.get("medians", {})
 
     tcol = f"target_max_rate_{horizon}"
     fcol = f"target_has_fill_{horizon}"
@@ -142,8 +142,8 @@ def evaluate_cell(
         if not feats:
             continue
 
-        X_train, X_val, medians_used = _impute_with_medians(
-            train_df, val_df, feats, medians
+        X_train, X_val, _ = _impute_with_medians(
+            train_df, val_df, feats, medians=None
         )
 
         tr_mask = (train_df[fcol].to_numpy() == 1.0) & np.isfinite(
@@ -160,9 +160,10 @@ def evaluate_cell(
         Xt = X_train[tr_mask]
         Xv = X_val[va_mask]
 
-        # Model prediction (Out-of-Fold).
-        model.fit(Xt, y_train)
-        pred = np.asarray(model.predict(Xv), dtype=float)
+        # Model prediction (strictly Out-of-Fold, cloning to avoid mutating bundle).
+        fold_model = clone(model)
+        fold_model.fit(Xt, y_train)
+        pred = np.asarray(fold_model.predict(Xv), dtype=float)
 
         # Pinball loss for model.
         model_pb = multi_horizon_pinball_loss(y_val, pred, QUANTILES)["pinball_mean"]

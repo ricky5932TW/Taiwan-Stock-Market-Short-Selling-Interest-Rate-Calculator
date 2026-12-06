@@ -115,18 +115,6 @@ def _http_json(
     return data
 
 
-def _cached(key: str, ttl: float, loader: Callable[[], Any]) -> Any:
-    now = time.monotonic()
-    with _cache_lock:
-        hit = _cache.get(key)
-        if hit is not None and now - hit[0] < hit[1]:
-            return hit[2]
-    val = loader()
-    with _cache_lock:
-        _cache[key] = (time.monotonic(), ttl, val)
-    return val
-
-
 def _cache_set(key: str, val: Any, ttl: float) -> None:
     with _cache_lock:
         _cache[key] = (time.monotonic(), ttl, val)
@@ -357,15 +345,49 @@ def get_health_payload() -> dict[str, Any]:
     }
 
 
-def _infer_with_cache(norm_symbol: str, *, use_live_fetch: bool = True) -> dict[str, Any]:
-    cache_key = f"infer:{norm_symbol}:{int(use_live_fetch)}"
+def _infer_with_cache(
+    norm_symbol: str,
+    *,
+    use_live_fetch: bool = True,
+    rate_haircut: float = 1.0,
+) -> dict[str, Any]:
+    clamped_haircut = round(max(0.50, min(1.00, float(rate_haircut))), 4)
+    cache_key = f"infer:{norm_symbol}:{int(use_live_fetch)}:{clamped_haircut:.4f}"
     found, cached_val = _cache_get(cache_key)
     if found:
         out = dict(cached_val)
         out["cached"] = True
         return out
 
-    result = run_inference(norm_symbol, use_live_fetch=use_live_fetch)
+    result = run_inference(
+        norm_symbol,
+        use_live_fetch=use_live_fetch,
+        rate_haircut=clamped_haircut,
+    )
+    # Keep _model_status in sync on lazy load (e.g. when server started with --no-preload).
+    is_model_err = (
+        result.get("status") == "error"
+        and (result.get("source") or {}).get("model") == "error"
+    )
+    if is_model_err:
+        with _model_status_lock:
+            _model_status.update(
+                {
+                    "ready": False,
+                    "model_version": None,
+                    "error": result.get("reason"),
+                }
+            )
+    elif result.get("model_version"):
+        with _model_status_lock:
+            _model_status.update(
+                {
+                    "ready": True,
+                    "model_version": result.get("model_version"),
+                    "error": None,
+                }
+            )
+
     ttl = INFER_CACHE_TTL if result.get("available") else NEGATIVE_CACHE_TTL
     _cache_set(cache_key, result, ttl)
     out = dict(result)
@@ -438,9 +460,51 @@ class SblRequestHandler(SimpleHTTPRequestHandler):
                 )
                 return
             live_flag = (qs.get("live") or ["1"])[0].strip().lower() not in {"0", "false", "no"}
+            raw_haircut = (qs.get("haircut") or qs.get("rate_haircut") or ["1.0"])[0].strip()
             try:
-                payload = _infer_with_cache(norm, use_live_fetch=live_flag)
-                self._send_json(200, payload)
+                haircut_val = float(raw_haircut)
+                if not math.isfinite(haircut_val):
+                    raise ValueError("non-finite haircut")
+            except ValueError:
+                self._send_json(
+                    400,
+                    {
+                        "symbol": norm,
+                        "available": False,
+                        "status": "error",
+                        "reason": f"無效的利率折扣參數 haircut={raw_haircut!r}（須為 0.50–1.00 之間數值）",
+                        "horizons": {},
+                        "quantile_strategies": {},
+                    },
+                )
+                return
+            try:
+                payload = _infer_with_cache(
+                    norm,
+                    use_live_fetch=live_flag,
+                    rate_haircut=haircut_val,
+                )
+                is_model_err = (
+                    payload.get("status") == "error"
+                    and (payload.get("source") or {}).get("model") == "error"
+                )
+                http_status = 503 if is_model_err else 200
+                self._send_json(http_status, payload)
+            except ModelLoadError as exc:
+                with _model_status_lock:
+                    _model_status.update({"ready": False, "model_version": None, "error": str(exc)})
+                self._send_json(
+                    503,
+                    {
+                        "symbol": norm,
+                        "available": False,
+                        "status": "error",
+                        "reason": f"模型載入失敗：{exc}",
+                        "horizons": {},
+                        "quantile_strategies": {},
+                        "source": {"sbl": "none", "price": "none", "margin": "none", "model": "error"},
+                    },
+                )
             except Exception as exc:
                 self._send_json(
                     500,

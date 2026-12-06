@@ -5,20 +5,50 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
+
 from sbl_calc.modeling.experiment import ExperimentConfig, run_experiment
 from sbl_calc.modeling.export import train_and_export
+from sbl_calc.splits.walk_forward import generate_walk_forward_splits, save_walk_forward_splits
 
 PROC = Path("data/processed")
+SBL_ACTIVE_START_DATE = "2022-12-01"
 
 
 def main() -> int:
+    ft_path = PROC / "features_targets.parquet"
+    splits_path = PROC / "walk_forward_splits.json"
+    df = pd.read_parquet(ft_path, columns=["trade_date", "sbl_has_trade"])
+    if "sbl_has_trade" in df.columns and (df["sbl_has_trade"] == 1).any():
+        first_sbl_date = str(df.loc[df["sbl_has_trade"] == 1, "trade_date"].min())[:10]
+    else:
+        first_sbl_date = SBL_ACTIVE_START_DATE
+    min_date = max(SBL_ACTIVE_START_DATE, first_sbl_date)
+    all_dates = sorted(df["trade_date"].astype(str).str.slice(0, 10).unique().tolist())
+    folds = generate_walk_forward_splits(
+        all_dates,
+        mode="expanding",
+        initial_train_days=252,
+        val_days=60,
+        step_days=60,
+        embargo_days=20,
+        min_date=min_date,
+    )
+    save_walk_forward_splits(
+        folds,
+        splits_path,
+        metadata={"min_sbl_date": min_date, "source": "scratch/run_phase2.py"},
+    )
+    print(f"[splits] saved {len(folds)} folds starting from {min_date} (Fold 0: {folds[0].train_start}..{folds[0].train_end} -> val {folds[0].val_start}..{folds[0].val_end})")
+
     exp = ExperimentConfig()
     print(f"[experiment] folds grid lookback={exp.lookback_windows} horizons={exp.horizons}")
     results = run_experiment(
-        PROC / "features_targets.parquet",
-        PROC / "walk_forward_splits.json",
+        ft_path,
+        splits_path,
         PROC / "phase2_experiment_results.json",
         exp,
+        oof_output_path=PROC / "phase2_oof_predictions.parquet",
     )
     print(f"point_rows={len(results['point_results'])} quantile_rows={len(results['quantile_results'])}")
     print("[point_summary.by_model]")
@@ -51,8 +81,8 @@ def main() -> int:
 
     print("[export] training + exporting best-model bundle")
     manifest = train_and_export(
-        PROC / "features_targets.parquet",
-        PROC / "walk_forward_splits.json",
+        ft_path,
+        splits_path,
         PROC / "phase2_experiment_results.json",
         PROC / "phase2_model_bundle.joblib",
         exp,

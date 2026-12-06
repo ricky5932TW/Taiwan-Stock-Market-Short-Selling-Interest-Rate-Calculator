@@ -1,7 +1,8 @@
 """掛單利率 r 與等待窗口 H 的成交機率預測管線 (fill_probability) — GAME-01.
 
 掛單利率 r 與等待窗口 H 的成交機率預測入口，支援批次 r 掃描與單一 r 預測。
-串接 Phase 2 前處理管線進行特徵標準化，確保 Training-Serving Parity。
+內嵌於 hazard_rate_model.pkl 的 sklearn Pipeline（SimpleImputer + StandardScaler
++ Classifier）確保 Training-Serving Parity，並於推論時強制跨週期與跨利率單調性。
 """
 
 from __future__ import annotations
@@ -10,19 +11,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
 
 from game.hazard_rate import (
+    compute_fill_probabilities_grid,
     compute_fill_probability,
     load_hazard_rate_model,
-    save_hazard_rate_model,
 )
-from game.monotonic_projection import (
-    DEFAULT_HORIZONS,
-    enforce_monotonicity,
-)
+from game.monotonic_projection import DEFAULT_HORIZONS
 
 
 @dataclass(slots=True)
@@ -40,7 +37,7 @@ class FillProbabilityResult:
     all_horizons : dict[int, float]
         P(fill | r, H) for all H in {1, 3, 5, 20}.
     monotonicity_violations : list[tuple[int, float, float]]
-        Any monotonicity corrections applied.
+        Any isotonic monotonicity corrections applied.
     """
 
     r: float
@@ -55,8 +52,9 @@ class FillProbabilityResult:
 class FillProbabilityPipeline:
     """掛單利率成交機率預測管線。
 
-    載 Phase 2 匯出的前處理管線與 Phase 3 訓練好的 hazard_rate_model.pkl，
-    對輸入特徵做標準化後輸出 P(fill | r, H)。
+    載入 Phase 3 訓練好的 hazard_rate_model.pkl（內含 SimpleImputer +
+    StandardScaler + 分類器 Pipeline 與訓練期特徵中位數 feature_medians），
+    輸出滿足跨週期與跨利率單調性的 P(fill | r, H)。
     """
 
     def __init__(
@@ -71,9 +69,9 @@ class FillProbabilityPipeline:
         else:
             self.model_bundle = load_hazard_rate_model()
 
-        self.feature_columns = self.model_bundle.get("feature_columns", [])
+        self.feature_columns = list(self.model_bundle.get("feature_columns", []))
         self.horizons = tuple(
-            int(h) for h in self.model_bundle.get("horizons", DEFAULT_HORIZONS)
+            sorted(int(h) for h in self.model_bundle.get("horizons", DEFAULT_HORIZONS))
         )
 
     @classmethod
@@ -83,7 +81,7 @@ class FillProbabilityPipeline:
     def predict(
         self,
         r: float,
-        features: np.ndarray | pd.DataFrame | None,
+        features: np.ndarray | pd.DataFrame | None = None,
         *,
         H: int | None = None,
         enforce_monotone: bool = True,
@@ -95,25 +93,26 @@ class FillProbabilityPipeline:
         r : float
             Lending rate (in percent, e.g. 5.0 means 5%).
         features : array-like or DataFrame, or None
-            Feature row(s). If None, uses a zero feature vector of the model's
-            feature dimension (useful for standalone optimization where only the
-            rate-dependence matters).
+            Feature row(s) without the rate column. If None, uses the bundle's
+            stored training ``feature_medians`` vector (falling back to zeros
+            only if unavailable).
         H : int, optional
             If given, return a single FillProbabilityResult for that horizon.
         enforce_monotone : bool
-            Whether to apply monotonic projection across horizons.
+            Whether to apply isotonic monotonic projection across horizons.
 
         Returns
         -------
         FillProbabilityResult if H is given, else dict[int, float] of all horizons.
         """
         X = self._prepare_features(features)
-        all_probs = compute_fill_probability(
+        all_probs, violations = compute_fill_probability(
             r,
             X,
             horizons=self.horizons,
             model_bundle=self.model_bundle,
             enforce_monotone=enforce_monotone,
+            return_violations=True,
         )
 
         if H is not None:
@@ -125,63 +124,61 @@ class FillProbabilityPipeline:
                 H=H,
                 fill_probability=float(all_probs[H]),
                 all_horizons={int(k): float(v) for k, v in all_probs.items()},
+                monotonicity_violations=list(violations),
             )
         return {int(k): float(v) for k, v in all_probs.items()}
 
     def scan_rates(
         self,
         rates: np.ndarray | list[float],
-        features: np.ndarray | pd.DataFrame,
+        features: np.ndarray | pd.DataFrame | None = None,
         *,
         H: int | None = None,
         enforce_monotone: bool = True,
     ) -> np.ndarray:
         """Batch-scan P(fill | r, H) over a grid of rates r.
 
+        Enforces both non-decreasing in H and non-increasing in r when
+        ``enforce_monotone=True``.
         Returns an array shaped (n_rates, n_H) if H is None, else (n_rates,).
-        This is used by the expected-return optimizer (GAME-02).
         """
         rates_arr = np.asarray(rates, dtype=float).ravel()
         X = self._prepare_features(features)
 
-        # Tile raw features for each rate row. compute_fill_probability prepends
-        # the rate as the first feature column, so we pass raw features here.
-        X_tiled = np.tile(X, (rates_arr.shape[0], 1))
-
-        all_probs_list: list[dict[int, float]] = []
-        for i, r in enumerate(rates_arr):
-            probs = compute_fill_probability(
-                float(r),
-                X_tiled[i : i + 1],
-                horizons=self.horizons,
-                model_bundle=self.model_bundle,
-                enforce_monotone=enforce_monotone,
-            )
-            all_probs_list.append(probs)
+        probs = compute_fill_probabilities_grid(
+            rates_arr,
+            X,
+            horizons=self.horizons,
+            model_bundle=self.model_bundle,
+            enforce_monotone=enforce_monotone,
+        )
 
         if H is not None:
             H = int(H)
-            return np.array([p[H] for p in all_probs_list], dtype=float)
+            if H not in self.horizons:
+                raise KeyError(f"Horizon H={H} not in model horizons {self.horizons}")
+            j = self.horizons.index(H)
+            return probs[:, j]
 
-        out = np.zeros((rates_arr.shape[0], len(self.horizons)), dtype=float)
-        for i, probs in enumerate(all_probs_list):
-            for j, h in enumerate(self.horizons):
-                out[i, j] = probs[h]
-        return out
+        return probs
 
     def _prepare_features(
         self, features: np.ndarray | pd.DataFrame | None
     ) -> np.ndarray:
-        n_features = self.model_bundle.get("n_features", 0)
+        n_features = int(self.model_bundle.get("n_features", 0))
         rate_prepended = bool(self.model_bundle.get("rate_prepended", False))
         # compute_fill_probability prepends r internally, so features should
         # have n_features - 1 columns when rate is prepended.
         feature_dim = n_features - 1 if rate_prepended else n_features
+
         if features is None:
+            medians = self.model_bundle.get("feature_medians")
+            if medians is not None and len(medians) > 0:
+                return np.asarray(medians, dtype=float).reshape(1, -1)
             return np.zeros((1, max(feature_dim, 1)), dtype=float)
+
         if isinstance(features, pd.DataFrame):
             if self.feature_columns:
-                # feature_columns includes "rate" as first column; strip it.
                 cols = self.feature_columns
                 if cols and cols[0] == "rate":
                     cols = cols[1:]
@@ -193,6 +190,7 @@ class FillProbabilityPipeline:
                 X = features.to_numpy(dtype=float)
         else:
             X = np.asarray(features, dtype=float)
+
         if X.ndim == 1:
             X = X.reshape(1, -1)
         return X
@@ -201,7 +199,7 @@ class FillProbabilityPipeline:
 def batch_scan_fill_probabilities(
     pipeline: FillProbabilityPipeline,
     rates: np.ndarray | list[float],
-    features: np.ndarray | pd.DataFrame,
+    features: np.ndarray | pd.DataFrame | None = None,
     *,
     enforce_monotone: bool = True,
 ) -> np.ndarray:

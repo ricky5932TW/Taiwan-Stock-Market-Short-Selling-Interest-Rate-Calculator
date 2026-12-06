@@ -1,7 +1,7 @@
 """一維優化求解 r*(H) — GAME-02.
 
-r*(H) = argmax_r E[return(r, H)]，在 r ∈ [0.01%, 20%] 範圍內穩定收斂。
-支援 golden section search 與 grid search 兩種方法。
+r*(H) = argmax_r E[R_ann(r, H)]，在 r ∈ [0.01%, 20%] 範圍內穩定收斂。
+支援 golden section search 與 grid search 兩種方法，並支援傳入實測特徵向量。
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
+import pandas as pd
 
 from game.expected_return import (
     DEFAULT_HORIZONS,
@@ -30,7 +31,7 @@ class OptimalRate:
     r_star : float
         最佳掛單利率 r*(H)（百分比）。
     expected_return_max : float
-        E[return(r*(H), H)] 的最大值。
+        E[R_ann(r*(H), H)] 的最大值（%/yr）。
     """
 
     H: int
@@ -50,7 +51,6 @@ def golden_section_search(
     Returns (x_opt, f_opt).
     """
     inv_phi = (np.sqrt(5.0) - 1.0) / 2.0  # 1/phi ≈ 0.618
-    phi = (1.0 + np.sqrt(5.0)) / 2.0  # phi ≈ 1.618
 
     c = b - inv_phi * (b - a)
     d = a + inv_phi * (b - a)
@@ -98,11 +98,12 @@ def optimize_r(
     model: ExpectedReturnModel,
     H: int,
     *,
+    features: np.ndarray | pd.DataFrame | None = None,
     method: str = "golden",
     rate_min: float = RATE_MIN_PCT,
     rate_max: float = RATE_MAX_PCT,
 ) -> OptimalRate:
-    """求解 r*(H) = argmax_r E[return(r, H)]。
+    """求解 r*(H) = argmax_r E[R_ann(r, H)]。
 
     Parameters
     ----------
@@ -110,6 +111,8 @@ def optimize_r(
         期望收益目標函數模型（已串接 GAME-01 風險函數）。
     H : int
         等待窗口（天）。
+    features : array-like or DataFrame, optional
+        個股特徵向量；若為 None 則使用模型的預設特徵（訓練期中位數）。
     method : {"golden", "grid"}
         優化方法。預設 "golden"；"grid" 作為獨立交叉檢查。
     rate_min, rate_max : float
@@ -119,13 +122,16 @@ def optimize_r(
     if not (RATE_MIN_PCT <= rate_min < rate_max <= RATE_MAX_PCT):
         raise ValueError(f"Invalid rate bounds: [{rate_min}, {rate_max}]")
 
-    def obj(r: float) -> float:
-        return float(model.expected_return(r, H).expected_return)
-
     if method == "golden":
+        def obj(r: float) -> float:
+            return float(model.expected_return(r, H, features=features).expected_return)
+
         r_star, er_max = golden_section_search(obj, rate_min, rate_max)
     elif method == "grid":
-        r_star, er_max = grid_search(obj, rate_min, rate_max)
+        grid = np.linspace(rate_min, rate_max, 401)
+        vals = model.expected_return_array(grid, H, features=features)
+        idx = int(np.argmax(vals))
+        r_star, er_max = float(grid[idx]), float(vals[idx])
     else:
         raise ValueError(f"Unknown method: {method!r}; expected 'golden' or 'grid'")
 
@@ -142,10 +148,13 @@ def optimize_all_horizons(
     model: ExpectedReturnModel,
     horizons: tuple[int, ...] = DEFAULT_HORIZONS,
     *,
+    features: np.ndarray | pd.DataFrame | None = None,
     method: str = "golden",
 ) -> dict[int, OptimalRate]:
     """對所有 H 求解 r*(H)，回傳 {H: OptimalRate}。"""
-    return {h: optimize_r(model, h, method=method) for h in horizons}
+    return {
+        h: optimize_r(model, h, features=features, method=method) for h in horizons
+    }
 
 
 __all__ = [

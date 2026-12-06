@@ -411,6 +411,22 @@ def test_walk_forward_splits_expanding_rolling_and_embargo_enforcement() -> None
     with pytest.raises(ValueError, match="Unsupported split mode"):
         generate_walk_forward_splits(trade_dates, mode="random")
 
+    # min_date filters out warmup dates before constructing folds
+    cutoff = trade_dates[100]
+    filtered_folds = generate_walk_forward_splits(
+        trade_dates,
+        mode="expanding",
+        initial_train_days=252,
+        val_days=60,
+        step_days=60,
+        embargo_days=20,
+        max_horizon=20,
+        min_date=cutoff,
+    )
+    assert len(filtered_folds) >= 1
+    assert filtered_folds[0].train_start == cutoff
+    assert all(f.train_start >= cutoff for f in filtered_folds)
+
 
 def test_walk_forward_splits_save_and_load_roundtrip(tmp_path: Path) -> None:
     """Verify atomic JSON persistence and round-trip loading of Walk-Forward splits (D-09, D-10)."""

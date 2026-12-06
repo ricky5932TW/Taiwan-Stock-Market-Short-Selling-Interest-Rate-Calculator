@@ -60,6 +60,7 @@ def generate_walk_forward_splits(
     embargo_days: int = EMBARGO_DAYS,
     max_horizon: int = max(HORIZONS),
     rolling_train_days: int | None = None,
+    min_date: str | None = None,
 ) -> list[WalkForwardFold]:
     """Generate deterministic chronological Walk-Forward folds with mandatory purge/embargo gap.
 
@@ -67,6 +68,8 @@ def generate_walk_forward_splits(
     - `embargo_days` must be >= `max_horizon` (default 20 trading days).
     - Every fold strictly separates `train`, `embargo`, and `val` date sets with
       `val_start_pos - train_end_pos == embargo_days + 1 > embargo_days`.
+    - When `min_date` is supplied, dates earlier than `min_date` (e.g., OHLCV warmup
+      dates prior to SBL coverage) are excluded before constructing folds.
     """
     if mode not in VALID_SPLIT_MODES:
         raise ValueError(f"Unsupported split mode: {mode!r}; expected one of {sorted(VALID_SPLIT_MODES)}")
@@ -91,6 +94,9 @@ def generate_walk_forward_splits(
         effective_rolling = None
 
     unique_dates = sorted({validate_date_key(str(d)[:10]) for d in trading_dates})
+    if min_date is not None:
+        min_date_key = validate_date_key(str(min_date)[:10])
+        unique_dates = [d for d in unique_dates if d >= min_date_key]
     n_dates = len(unique_dates)
 
     folds: list[WalkForwardFold] = []

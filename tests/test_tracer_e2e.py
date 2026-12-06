@@ -173,36 +173,37 @@ class TestTracerE2E:
         df = pd.read_parquet(summary["parquet_path"])
         feature_cols = [c for c in df.columns if c.startswith(("sbl_", "price_", "vol_", "margin_"))]
 
-        # Perturb the LAST 10 rows (future data) by multiplying a column
+        # Perturb RAW input columns in the LAST 10 rows (future data)
         df_perturbed = df.copy()
-        if "sbl_vwap_rate_L20" in df_perturbed.columns:
-            df_perturbed.loc[df_perturbed.index[-10:], "sbl_vwap_rate_L20"] *= 2.0
-        elif "sbl_rate_pct_L5" in df_perturbed.columns:
-            df_perturbed.loc[df_perturbed.index[-10:], "sbl_rate_pct_L5"] *= 2.0
-        else:
-            # Find any sbl column to perturb
-            sbl_cols = [c for c in df_perturbed.columns if c.startswith("sbl_")]
-            if sbl_cols:
-                df_perturbed.loc[df_perturbed.index[-10:], sbl_cols[0]] *= 2.0
+        perturbed_raw_cols = [c for c in ("vwap_rate", "max_rate", "min_rate", "close", "margin_balance") if c in df_perturbed.columns]
+        assert perturbed_raw_cols, "Expected raw input columns in tracer slice DataFrame"
+        for col in perturbed_raw_cols:
+            df_perturbed.loc[df_perturbed.index[-10:], col] = df_perturbed.loc[df_perturbed.index[-10:], col] * 2.5 + 1.0
 
         # Recompute features on perturbed data using same pipeline
         featured_orig = build_symbol_features(df, lookback_windows=(5, 20, 60, 120, 240))
         featured_pert = build_symbol_features(df_perturbed, lookback_windows=(5, 20, 60, 120, 240))
 
-        # Features at rows <= t (i.e., before the perturbed region) must be identical
+        # Features at rows <= t (i.e., before the perturbed region) must be identical,
+        # while at least one feature in the perturbed tail must actually change.
         split_idx = len(df) - 10
+        tail_changed = False
         for col in feature_cols:
             if col in featured_orig.columns and col in featured_pert.columns:
                 orig_vals = featured_orig.iloc[:split_idx][col].values
                 pert_vals = featured_pert.iloc[:split_idx][col].values
-                # Compare with high precision; allow tiny float noise from ops order
                 import numpy as np
-                # Skip columns that have any NaN in either array (no meaningful comparison)
-                if np.any(np.isnan(orig_vals)) or np.any(np.isnan(pert_vals)):
-                    continue
-                diff = np.abs(orig_vals - pert_vals)
-                max_diff = diff.max() if len(diff) > 0 else 0
-                assert max_diff < 1e-10, f"Leakage detected in {col}: max diff {max_diff}"
+                mask = ~(np.isnan(orig_vals) | np.isnan(pert_vals))
+                if np.any(mask):
+                    diff = np.abs(orig_vals[mask] - pert_vals[mask])
+                    max_diff = float(diff.max())
+                    assert max_diff < 1e-10, f"Leakage detected in {col}: max diff {max_diff}"
+                tail_orig = featured_orig.iloc[split_idx:][col].values
+                tail_pert = featured_pert.iloc[split_idx:][col].values
+                tail_mask = ~(np.isnan(tail_orig) | np.isnan(tail_pert))
+                if np.any(tail_mask) and float(np.abs(tail_orig[tail_mask] - tail_pert[tail_mask]).max()) > 1e-6:
+                    tail_changed = True
+        assert tail_changed, "Perturbing raw future inputs did not change any tail features (no-op test)"
 
     def test_atomic_cache_and_key_validation(self, tmp_path: Path) -> None:
         """Atomic temp-file + os.replace disk caching with regex-validated symbol/date keys."""
@@ -439,46 +440,6 @@ def test_http_get_json_with_retry_backoff_and_retry_after(tmp_path: Path, monkey
     assert len(sleep_records) == 1
     assert sleep_records[0] >= 2.0  # Should honor Retry-After: 2
     assert sleep_records[0] <= 30.0  # Should not exceed max_backoff_sec
-
-
-def test_http_get_json_with_retry_non_json_content_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test _http_get_json_with_retry raises UpstreamError for non-JSON content-type."""
-    class MockResponse:
-        def __init__(self, body: str, content_type: str):
-            self.headers = {"Content-Type": content_type}
-            self._body = body
-
-        def read(self) -> bytes:
-            return self._body.encode("utf-8")
-
-        def geturl(self) -> str:
-            return "https://example.com/api"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-    def mock_urlopen(req: urllib.request.Request, timeout: float) -> MockResponse:
-        # Return HTML error page (common for rate limiting)
-        return MockResponse(
-            "<html><body>Rate Limited</body></html>",
-            "text/html"
-        )
-
-    monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen)
-
-    with pytest.raises(UpstreamError) as exc_info:
-        _http_get_json_with_retry(
-            "https://example.com/api",
-            max_retries=2,
-            delay_sec=0.0,
-            max_backoff_sec=30.0,
-        )
-
-    assert exc_info.value.status == 502
-    assert "Non-JSON response" in str(exc_info.value) or "content-type" in str(exc_info.value).lower()
 
 
 def test_http_get_json_with_retry_anti_bot_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

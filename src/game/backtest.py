@@ -1,12 +1,16 @@
 """Walk-Forward 回測主入口 (Backtest) — GAME-03.
 
-對 H ∈ {1, 3, 5, 20} 各獨立執行 Walk-Forward 回測，比較：
-1. 博弈最佳化策略（r*(H) 來自 GAME-02 優化器，P(fill|r,H) 來自 GAME-01 風險函數）
-2. 歷史均價基線
-3. 固定分位基線
+對 H ∈ {1, 3, 5, 20} 執行嚴格樣本外（Out-of-Sample）Walk-Forward 回測，比較：
+1. 博弈最佳化策略（每 fold 僅以 fold.train_start <= trade_date <= fold.train_end 重訓風險函數，
+   排除 pre-SBL warmup 區間並尊重 20 天 embargo，於 val_start..val_end 逐標的逐日以實測特徵求解 r*(H)）
+2. 歷史均價基線（按 symbol 分組、嚴格因果 ≤ t）
+3. 固定分位基線（按 symbol 分組、嚴格因果 ≤ t）
 
-嚴格遵循 Phase 1 Walk-Forward 切分索引（embargo_days >= 20），避免未來資訊洩漏。
-輸出成交率與實現利息，並匯出 research/tables/backtest_results.csv 供 Phase 4 消費。
+每筆 (symbol, trade_date) 掛單以單位本金（principal = 1.0）評估：
+  - 成交條件：target_has_fill_H == 1 且 target_max_rate_H >= r（或於該 symbol
+    未來 H 個交易日內 max_rate >= r）
+  - 實現報酬：成交時為掛單利率 r（%/yr），未成交時為 0.0。
+匯出 research/tables/backtest_results.csv 供 Phase 4 消費。
 """
 
 from __future__ import annotations
@@ -18,15 +22,22 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from game.baselines import build_baseline_rates
+from game.baselines import FALLBACK_RATE_PCT, build_panel_baseline_rates
 from game.evaluation import (
     BacktestResult,
     compare_strategies,
     evaluate_strategy,
     export_results,
 )
+from game.expected_return import (
+    DEFAULT_EXPECTED_LOAN_DAYS,
+    OpportunityCostModel,
+    RATE_MAX_PCT,
+    RATE_MIN_PCT,
+)
 from game.fill_probability import FillProbabilityPipeline
-from game.optimizer import optimize_r
+from game.hazard_rate import DEFAULT_RATE_GRID, train_hazard_rate_model
+from game.monotonic_projection import enforce_monotonicity
 from sbl_calc.splits.walk_forward import load_walk_forward_splits
 
 
@@ -39,6 +50,11 @@ class BacktestConfig:
     naive_lookback: int = 60
     quantile_lookback: int = 60
     quantile: float = 0.5
+    annual_opp_rate_pct: float = 2.0
+    expected_loan_days: float = DEFAULT_EXPECTED_LOAN_DAYS
+    retrain_per_fold: bool = True
+    max_train_rows: int | None = 6000
+    n_rate_grid: int = 200
 
 
 @dataclass(slots=True)
@@ -47,254 +63,399 @@ class BacktestResultSet:
     results_by_H: dict[int, list[BacktestResult]] = field(default_factory=dict)
 
 
+def _has_precomputed_targets(df: pd.DataFrame, horizons: tuple[int, ...]) -> bool:
+    for h in horizons:
+        if (
+            f"target_has_fill_{h}" not in df.columns
+            or f"target_max_rate_{h}" not in df.columns
+        ):
+            return False
+    return True
+
+
+def _extract_feature_matrix(
+    df_slice: pd.DataFrame,
+    feature_cols: list[str],
+    expected_dim: int | None = None,
+) -> np.ndarray:
+    """Extract numeric feature matrix (n_rows, n_feat) without the rate column."""
+    n_rows = len(df_slice)
+    if not feature_cols:
+        return np.zeros((n_rows, max(expected_dim or 1, 1)), dtype=float)
+
+    present = [c for c in feature_cols if c in df_slice.columns]
+    if len(present) == len(feature_cols):
+        X = (
+            df_slice[feature_cols]
+            .apply(pd.to_numeric, errors="coerce")
+            .to_numpy(dtype=float)
+        )
+    else:
+        cols_data = []
+        for c in feature_cols:
+            if c in df_slice.columns:
+                cols_data.append(
+                    pd.to_numeric(df_slice[c], errors="coerce").to_numpy(dtype=float)
+                )
+            else:
+                cols_data.append(np.full(n_rows, np.nan, dtype=float))
+        X = np.column_stack(cols_data) if cols_data else np.zeros((n_rows, 1), dtype=float)
+
+    if expected_dim is not None:
+        if X.shape[1] < expected_dim:
+            pad = np.zeros((n_rows, expected_dim - X.shape[1]), dtype=float)
+            X = np.hstack([X, pad])
+        elif X.shape[1] > expected_dim:
+            X = X[:, :expected_dim]
+    return X
+
+
+def _optimize_rates_batch(
+    pipeline: FillProbabilityPipeline,
+    X_val: np.ndarray,
+    horizons: tuple[int, ...],
+    cost_model: OpportunityCostModel,
+    *,
+    rate_min: float = RATE_MIN_PCT,
+    rate_max: float = RATE_MAX_PCT,
+    n_rate_grid: int = 200,
+) -> dict[int, np.ndarray]:
+    """Vectorized per-(symbol, date) r*(H) optimization across all rows in a fold.
+
+    Returns dict {H: r_star_array of shape (n_rows,)}.
+    """
+    n_rows = X_val.shape[0]
+    h_vals = sorted(int(h) for h in horizons)
+    n_h = len(h_vals)
+    if n_rows == 0:
+        return {h: np.zeros(0, dtype=float) for h in h_vals}
+
+    rate_grid = np.linspace(rate_min, rate_max, n_rate_grid)
+    # Build (n_rows * n_rate_grid, 1 + n_feat) in one contiguous block.
+    X_rep = np.repeat(X_val, n_rate_grid, axis=0)
+    r_tile = np.tile(rate_grid, n_rows).reshape(-1, 1)
+    X_full = np.hstack([r_tile, X_rep])
+
+    # probs shape: (n_rows, n_rate_grid, n_h)
+    probs = np.zeros((n_rows, n_rate_grid, n_h), dtype=float)
+    for j, h in enumerate(h_vals):
+        clf = pipeline.model_bundle["classifiers"][str(h)]
+        p = np.clip(clf.predict_proba(X_full)[:, 1], 0.0, 1.0)
+        probs[:, :, j] = p.reshape(n_rows, n_rate_grid)
+
+    # Enforce monotonicity across H where any violation occurs.
+    if n_h > 1:
+        diffs = np.diff(probs, axis=2)
+        viol_mask = np.any(diffs < -1e-12, axis=2)
+        if viol_mask.any():
+            if n_h == 4:
+                # Exact vectorized L2 PAVA for K=4 (all 8 contiguous block partitions).
+                v = probs[viol_mask]  # (M, 4)
+                a, b, c, d = v[:, 0], v[:, 1], v[:, 2], v[:, 3]
+                ab = 0.5 * (a + b)
+                bc = 0.5 * (b + c)
+                cd = 0.5 * (c + d)
+                abc = (a + b + c) / 3.0
+                bcd = (b + c + d) / 3.0
+                abcd = 0.25 * (a + b + c + d)
+                cands = np.stack(
+                    [
+                        np.column_stack([ab, ab, c, d]),
+                        np.column_stack([a, bc, bc, d]),
+                        np.column_stack([a, b, cd, cd]),
+                        np.column_stack([ab, ab, cd, cd]),
+                        np.column_stack([abc, abc, abc, d]),
+                        np.column_stack([a, bcd, bcd, bcd]),
+                        np.column_stack([abcd, abcd, abcd, abcd]),
+                    ],
+                    axis=0,
+                )  # (7, M, 4)
+                is_mono = np.all(np.diff(cands, axis=2) >= -1e-12, axis=2)  # (7, M)
+                sse = np.sum((cands - v[None, :, :]) ** 2, axis=2)  # (7, M)
+                sse = np.where(is_mono, sse, np.inf)
+                best_k = np.argmin(sse, axis=0)  # (M,)
+                probs[viol_mask] = cands[best_k, np.arange(v.shape[0])]
+            else:
+                viol_rows, viol_rates = np.where(viol_mask)
+                for i_row, i_rate in zip(viol_rows, viol_rates):
+                    probs[i_row, i_rate, :] = enforce_monotonicity(
+                        probs[i_row, i_rate, :], h_vals, mode="isotonic"
+                    ).fixed_probs
+
+    r_star_by_h: dict[int, np.ndarray] = {}
+    for j, h in enumerate(h_vals):
+        cost = float(cost_model(h))
+        p_h = probs[:, :, j]  # (n_rows, n_rate_grid)
+        er = p_h * rate_grid[None, :] - (1.0 - p_h) * cost
+        best_idx = np.argmax(er, axis=1)
+        r_star_by_h[h] = rate_grid[best_idx]
+
+    return r_star_by_h
+
+
+def _compute_symbol_future_targets(
+    df: pd.DataFrame, horizons: tuple[int, ...]
+) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Fallback target computation per symbol when target_* columns are absent."""
+    n = len(df)
+    has_fill_out = {h: np.full(n, np.nan, dtype=float) for h in horizons}
+    max_rate_out = {h: np.full(n, np.nan, dtype=float) for h in horizons}
+
+    df_idx = df.copy()
+    df_idx["_orig_pos"] = np.arange(n)
+    groups = (
+        df_idx.groupby("symbol", sort=False)
+        if "symbol" in df_idx.columns
+        else [("__DEFAULT__", df_idx)]
+    )
+    for _, grp in groups:
+        g = grp.sort_values("trade_date", kind="mergesort")
+        pos = g["_orig_pos"].to_numpy(dtype=int)
+        mr = pd.to_numeric(g["max_rate"], errors="coerce").to_numpy(dtype=float)
+        sh = (
+            pd.to_numeric(g["total_shares"], errors="coerce")
+            .fillna(0.0)
+            .to_numpy(dtype=float)
+        )
+        valid = (sh > 0.0) & np.isfinite(mr)
+        m = len(g)
+        for h in horizons:
+            for i in range(m):
+                end = i + h + 1
+                if i + 1 >= m:
+                    continue
+                win_valid = valid[i + 1 : min(end, m)]
+                if win_valid.any():
+                    has_fill_out[h][pos[i]] = 1.0
+                    max_rate_out[h][pos[i]] = float(
+                        np.max(mr[i + 1 : min(end, m)][win_valid])
+                    )
+                else:
+                    has_fill_out[h][pos[i]] = 0.0
+                    max_rate_out[h][pos[i]] = np.nan
+
+    return {h: (has_fill_out[h], max_rate_out[h]) for h in horizons}
+
+
 def run_backtest(
     *,
     df: pd.DataFrame,
-    pipeline: FillProbabilityPipeline,
+    pipeline: FillProbabilityPipeline | None = None,
     splits_path: Path | str,
     horizons: tuple[int, ...] = DEFAULT_HORIZONS,
     naive_lookback: int = 60,
     quantile_lookback: int = 60,
     quantile: float = 0.5,
+    annual_opp_rate_pct: float = 2.0,
+    expected_loan_days: float = DEFAULT_EXPECTED_LOAN_DAYS,
+    retrain_per_fold: bool = True,
+    max_train_rows: int | None = 6000,
+    n_rate_grid: int = 200,
+    feature_columns: list[str] | None = None,
     export_csv: Path | str | None = None,
 ) -> BacktestResultSet:
-    """執行 Walk-Forward 回測，回傳所有 H 與策略的結果。
+    """執行嚴格 Walk-Forward 樣本外回測，回傳所有 H 與策略的結果。
 
     對每個 fold：
-      - 訓練期（train）：用於估計基線歷史統計（僅 ≤ train_end）。
-      - 驗證期（val）：在每個 val 交易日 t，以 t 前的資訊決定掛單利率 r，
-        則在 [t+1, t+H] 窗口內觀察是否成交（target_has_fill_H）與成交費率。
+      - 訓練期（fold.train_start <= trade_date <= fold.train_end）：重新訓練該 fold 的風險函數模型
+        （排除 pre-SBL warmup 區間、尊重 20 天 embargo，絕不接觸 val 期資料）。
+      - 驗證期（fold.val_start <= trade_date <= fold.val_end）：
+        按 (symbol, trade_date) 逐筆評估：
+          * 博弈策略：使用該標的當日實測特徵求解 r*(H)。
+          * 歷史均價與固定分位基線：按 symbol 隔離、嚴格僅用 ≤ t 歷史資料。
+          * 單位本金（principal = 1.0）實現報酬：成交得 r，未成交得 0。
     """
-    from sbl_calc.splits.walk_forward import WalkForwardFold
-
     folds = load_walk_forward_splits(Path(splits_path))
-    comparisons: list[Any] = []
-    results_by_H: dict[int, list[BacktestResult]] = {h: [] for h in horizons}
+    h_tuple = tuple(sorted(int(h) for h in horizons))
+    cost_model = OpportunityCostModel(
+        annual_rate_pct=annual_opp_rate_pct,
+        expected_loan_days=expected_loan_days,
+    )
 
-    feature_cols = pipeline.model_bundle.get("feature_columns", [])
-    if feature_cols and feature_cols[0] == "rate":
-        feature_cols = feature_cols[1:]
+    # Determine feature columns.
+    if feature_columns is not None:
+        feat_cols = list(feature_columns)
+    elif pipeline is not None:
+        feat_cols = list(pipeline.model_bundle.get("feature_columns", []))
+    else:
+        from sbl_calc.features.builder import list_feature_columns
 
-    # Expected feature dimension (excluding the rate column that is prepended
-    # internally by compute_fill_probability).
-    n_features = int(pipeline.model_bundle.get("n_features", 0))
-    rate_prepended = bool(pipeline.model_bundle.get("rate_prepended", False))
-    expected_feat_dim = n_features - 1 if rate_prepended else n_features
+        feat_cols = list_feature_columns()
+    if feat_cols and feat_cols[0] == "rate":
+        feat_cols = feat_cols[1:]
 
-    for h in horizons:
-        game_results: list[BacktestResult] = []
-        naive_results: list[BacktestResult] = []
-        quantile_results: list[BacktestResult] = []
+    expected_feat_dim: int | None = None
+    if pipeline is not None:
+        n_f = int(pipeline.model_bundle.get("n_features", 0))
+        rp = bool(pipeline.model_bundle.get("rate_prepended", False))
+        expected_feat_dim = n_f - 1 if rp else n_f
 
-        # 預先計算每個交易日的基線利率（在整個 df 上，僅用 ≤ t 資訊）。
-        dates = sorted(df["trade_date"].dropna().unique().tolist())
-        baseline_rates = build_baseline_rates(
-            df,
-            dates,
-            h,
-            naive_lookback=naive_lookback,
-            quantile_lookback=quantile_lookback,
-            quantile=quantile,
+    has_targets = _has_precomputed_targets(df, h_tuple)
+    can_retrain = (
+        retrain_per_fold
+        and has_targets
+        and len(feat_cols) > 0
+        and all(c in df.columns for c in feat_cols)
+    )
+    if not can_retrain and pipeline is None:
+        raise ValueError(
+            "pipeline must be provided when retrain_per_fold=False or target/feature columns are missing"
         )
 
-        for fold in folds:
-            # 基於 fold 的驗證期日期進行回測（僅使用 ≤ t 資訊）。
-            val_dates = _dates_in_range(df, fold.val_start, fold.val_end)
-            if not val_dates:
+    work_df = df.copy()
+    if "symbol" not in work_df.columns:
+        work_df["symbol"] = "__DEFAULT__"
+    work_df["trade_date"] = work_df["trade_date"].astype(str)
+    work_df["symbol"] = work_df["symbol"].astype(str)
+
+    if not has_targets:
+        computed = _compute_symbol_future_targets(work_df, h_tuple)
+        for h in h_tuple:
+            work_df[f"target_has_fill_{h}"] = computed[h][0]
+            work_df[f"target_max_rate_{h}"] = computed[h][1]
+
+    # Precompute causal per-symbol baselines for all validation dates across folds.
+    all_val_dates: set[str] = set()
+    for fold in folds:
+        mask = (work_df["trade_date"] >= fold.val_start) & (
+            work_df["trade_date"] <= fold.val_end
+        )
+        all_val_dates.update(work_df.loc[mask, "trade_date"].unique().tolist())
+
+    panel_baselines = build_panel_baseline_rates(
+        work_df,
+        sorted(all_val_dates),
+        h_tuple[0],
+        naive_lookback=naive_lookback,
+        quantile_lookback=quantile_lookback,
+        quantile=quantile,
+    )
+
+    game_results_by_h: dict[int, list[BacktestResult]] = {h: [] for h in h_tuple}
+    naive_results_by_h: dict[int, list[BacktestResult]] = {h: [] for h in h_tuple}
+    quant_results_by_h: dict[int, list[BacktestResult]] = {h: [] for h in h_tuple}
+
+    for fold in folds:
+        val_mask = (work_df["trade_date"] >= fold.val_start) & (
+            work_df["trade_date"] <= fold.val_end
+        )
+        val_df = work_df.loc[val_mask].reset_index(drop=True)
+        if val_df.empty:
+            continue
+
+        # --- Per-fold causal model retraining (fold.train_start <= trade_date <= fold.train_end) ---
+        if can_retrain:
+            train_df = work_df[
+                (work_df["trade_date"] >= fold.train_start)
+                & (work_df["trade_date"] <= fold.train_end)
+            ]
+            X_train = _extract_feature_matrix(train_df, feat_cols)
+            y_dict = {
+                h: pd.to_numeric(
+                    train_df[f"target_has_fill_{h}"], errors="coerce"
+                ).to_numpy(dtype=float)
+                for h in h_tuple
+            }
+            max_rates_dict = {
+                h: pd.to_numeric(
+                    train_df[f"target_max_rate_{h}"], errors="coerce"
+                ).to_numpy(dtype=float)
+                for h in h_tuple
+            }
+            fold_bundle = train_hazard_rate_model(
+                X_train,
+                y_dict,
+                horizons=h_tuple,
+                base_model="logistic",
+                max_rates_dict=max_rates_dict,
+                rate_grid=DEFAULT_RATE_GRID,
+                max_train_rows=max_train_rows,
+                feature_columns=feat_cols,
+                train_end=fold.train_end,
+            )
+            fold_pipeline = FillProbabilityPipeline(model_bundle=fold_bundle)
+            fold_feat_dim: int | None = len(feat_cols)
+        else:
+            assert pipeline is not None
+            fold_pipeline = pipeline
+            fold_feat_dim = expected_feat_dim
+
+        X_val = _extract_feature_matrix(val_df, feat_cols, expected_dim=fold_feat_dim)
+        r_star_by_h = _optimize_rates_batch(
+            fold_pipeline,
+            X_val,
+            h_tuple,
+            cost_model,
+            n_rate_grid=n_rate_grid,
+        )
+
+        # Align per-(symbol, date) baseline rates for val_df rows.
+        val_syms = val_df["symbol"].to_numpy()
+        val_dates = val_df["trade_date"].to_numpy()
+        r_naive_arr = np.array(
+            [
+                panel_baselines.get((s, d), {}).get("naive", FALLBACK_RATE_PCT)
+                for s, d in zip(val_syms, val_dates)
+            ],
+            dtype=float,
+        )
+        r_quant_arr = np.array(
+            [
+                panel_baselines.get((s, d), {}).get("quantile", FALLBACK_RATE_PCT)
+                for s, d in zip(val_syms, val_dates)
+            ],
+            dtype=float,
+        )
+
+        for h in h_tuple:
+            has_fill = pd.to_numeric(
+                val_df[f"target_has_fill_{h}"], errors="coerce"
+            ).to_numpy(dtype=float)
+            max_rate = pd.to_numeric(
+                val_df[f"target_max_rate_{h}"], errors="coerce"
+            ).to_numpy(dtype=float)
+            valid = np.isfinite(has_fill)
+            n_orders = int(valid.sum())
+            if n_orders == 0:
                 continue
 
-            game_fills = 0
-            game_total = 0
-            game_realized = 0.0
-            game_principal = 0.0
+            hf_v = has_fill[valid] == 1.0
+            mr_v = max_rate[valid]
+            mr_finite = np.isfinite(mr_v)
 
-            naive_fills = 0
-            naive_total = 0
-            naive_realized = 0.0
-            naive_principal = 0.0
-
-            quant_fills = 0
-            quant_total = 0
-            quant_realized = 0.0
-            quant_principal = 0.0
-
-            for val_date in val_dates:
-                # 取 val_date 的最新特徵（≤ t），並 pad/truncate 至模型期望的
-                # 特徵維度（不含 rate 欄，因 compute_fill_probability 會內部 prepend rate）。
-                feat_row = _latest_features(df, val_date, feature_cols, expected_feat_dim)
-                if feat_row is None:
-                    continue
-                X = np.asarray(feat_row, dtype=float).reshape(1, -1)
-
-                # --- 博弈策略：r*(H) ---
-                r_star = optimize_r(_model_from_pipeline(pipeline), h).r_star
-                p_fill_game = float(
-                    pipeline.predict(r=r_star, features=X, H=h).fill_probability
+            for strat_name, r_arr, bucket in (
+                ("game", r_star_by_h[h][valid], game_results_by_h[h]),
+                ("naive", r_naive_arr[valid], naive_results_by_h[h]),
+                ("quantile", r_quant_arr[valid], quant_results_by_h[h]),
+            ):
+                filled = hf_v & mr_finite & (mr_v >= r_arr)
+                n_fills = int(filled.sum())
+                # Unit principal (1.0 per order): realized = ask rate r if filled else 0.
+                realized_sum = float(np.where(filled, r_arr, 0.0).sum())
+                bucket.append(
+                    evaluate_strategy(
+                        H=h,
+                        strategy=strat_name,
+                        fills=n_fills,
+                        total=n_orders,
+                        realized=realized_sum,
+                        principal=float(n_orders),
+                    )
                 )
-                # 在 [t+1, t+H] 觀察實際成交。
-                fill_game, rate_game, shares_game = _observe_fill(
-                    df, val_date, h, r_star
-                )
-                game_total += 1
-                game_fills += int(fill_game)
-                if fill_game:
-                    game_realized += float(rate_game) * float(shares_game)
-                game_principal += float(shares_game) if shares_game else 1.0
 
-                # --- 歷史均價基線 ---
-                r_naive = float(baseline_rates[str(val_date)]["naive"])
-                fill_naive, rate_naive, shares_naive = _observe_fill(
-                    df, val_date, h, r_naive
-                )
-                naive_total += 1
-                naive_fills += int(fill_naive)
-                if fill_naive:
-                    naive_realized += float(rate_naive) * float(shares_naive)
-                naive_principal += float(shares_naive) if shares_naive else 1.0
-
-                # --- 固定分位基線 ---
-                r_quant = float(baseline_rates[str(val_date)]["quantile"])
-                fill_quant, rate_quant, shares_quant = _observe_fill(
-                    df, val_date, h, r_quant
-                )
-                quant_total += 1
-                quant_fills += int(fill_quant)
-                if fill_quant:
-                    quant_realized += float(rate_quant) * float(shares_quant)
-                quant_principal += float(shares_quant) if shares_quant else 1.0
-
-            # 每個 fold 產出一個 BacktestResult（聚合該 fold 的所有 val 日）。
-            game_results.append(
-                evaluate_strategy(
-                    H=h,
-                    strategy="game",
-                    fills=game_fills,
-                    total=game_total,
-                    realized=game_realized,
-                    principal=game_principal if game_principal > 0 else 1.0,
-                )
-            )
-            naive_results.append(
-                evaluate_strategy(
-                    H=h,
-                    strategy="naive",
-                    fills=naive_fills,
-                    total=naive_total,
-                    realized=naive_realized,
-                    principal=naive_principal if naive_principal > 0 else 1.0,
-                )
-            )
-            quantile_results.append(
-                evaluate_strategy(
-                    H=h,
-                    strategy="quantile",
-                    fills=quant_fills,
-                    total=quant_total,
-                    realized=quant_realized,
-                    principal=quant_principal if quant_principal > 0 else 1.0,
-                )
-            )
-
-        # 聚合所有 fold 的結果（簡單平均）。
-        results_by_H[h] = game_results + naive_results + quantile_results
-        comparisons.append(
-            _aggregate_comparison(h, game_results, naive_results, quantile_results)
-        )
+    comparisons: list[Any] = []
+    results_by_H: dict[int, list[BacktestResult]] = {}
+    for h in h_tuple:
+        g_res = game_results_by_h[h]
+        n_res = naive_results_by_h[h]
+        q_res = quant_results_by_h[h]
+        results_by_H[h] = g_res + n_res + q_res
+        comparisons.append(_aggregate_comparison(h, g_res, n_res, q_res))
 
     if export_csv is not None:
         export_results(comparisons, export_csv)
 
     return BacktestResultSet(comparisons=comparisons, results_by_H=results_by_H)
-
-
-def _dates_in_range(df: pd.DataFrame, start: str, end: str) -> list[str]:
-    mask = (df["trade_date"] >= start) & (df["trade_date"] <= end)
-    return sorted(df.loc[mask, "trade_date"].dropna().unique().tolist())
-
-
-def _latest_features(
-    df: pd.DataFrame, date: str, feature_cols: list[str], expected_dim: int | None = None
-) -> np.ndarray | None:
-    """取 date 最新的一列特徵（≤ t），並 pad/truncate 至 expected_dim。"""
-    sub = df[df["trade_date"] <= date]
-    if sub.empty:
-        return None
-    row = sub.iloc[-1]
-    if not feature_cols:
-        arr = np.zeros(max(expected_dim or 1, 1), dtype=float)
-        return arr
-    vals = []
-    for c in feature_cols:
-        if c in df.columns:
-            vals.append(pd.to_numeric(row[c], errors="coerce"))
-        else:
-            vals.append(np.nan)
-    arr = np.array(vals, dtype=float)
-    arr = np.where(np.isfinite(arr), arr, 0.0)
-    if expected_dim is not None:
-        if arr.shape[0] < expected_dim:
-            arr = np.pad(arr, (0, expected_dim - arr.shape[0]))
-        elif arr.shape[0] > expected_dim:
-            arr = arr[:expected_dim]
-    return arr
-
-
-def _model_from_pipeline(pipeline: FillProbabilityPipeline):
-    """建構一個極簡的 ExpectedReturnModel 供 optimize_r 使用（僅依賴 rate）。
-
-    此處不需要完整的 ExpectedReturnModel；只需 optimize_r 能呼叫
-    expected_return(r, H)。我們用一個小型 wrapper。
-    """
-    from game.expected_return import ExpectedReturnModel, OpportunityCostModel
-
-    return ExpectedReturnModel(pipeline, cost_model=OpportunityCostModel())
-
-
-def _observe_fill(
-    df: pd.DataFrame, trade_date: str, H: int, r: float
-) -> tuple[int, float, float]:
-    """在 [trade_date+1, trade_date+H] 觀察是否成交與成交費率/股數。
-
-    回傳 (fill: 0/1, rate: 成交加權費率, shares: 成交股數)。
-    嚴格使用未來窗口資訊（回測觀察期，非決策期）。
-    """
-    sub = df[df["trade_date"] > trade_date].sort_values(
-        "trade_date", kind="mergesort"
-    )
-    # 取未來 H 個交易日。
-    future_dates = sorted(sub["trade_date"].dropna().unique().tolist())[:H]
-    if not future_dates:
-        return 0, 0.0, 0.0
-
-    win = df[df["trade_date"].isin(future_dates)]
-    vwap = pd.to_numeric(win["vwap_rate"], errors="coerce")
-    shares = pd.to_numeric(win["total_shares"], errors="coerce").fillna(0.0)
-    max_rate = pd.to_numeric(win["max_rate"], errors="coerce")
-
-    # 成交判定：窗口內最高費率 >= 掛單利率 r，且有成交股數。
-    valid = (shares > 0) & max_rate.notna()
-    if valid.sum() == 0:
-        return 0, 0.0, 0.0
-
-    # 若窗口內任何一天 max_rate >= r，視為成交（掛單被吃）。
-    fill = int(bool((max_rate[valid] >= r).any()))
-
-    if fill:
-        # 成交加權費率：以 vwap_rate 加權，股數為權。
-        w = shares[valid]
-        rv = vwap[valid]
-        valid2 = rv.notna() & (w > 0)
-        if valid2.sum() > 0:
-            rate = float((rv[valid2] * w[valid2]).sum() / w[valid2].sum())
-            sh = float(w[valid2].sum())
-        else:
-            rate = float(max_rate[valid].mean())
-            sh = float(w.sum())
-    else:
-        rate = 0.0
-        sh = 0.0
-
-    return fill, rate, sh
 
 
 def _aggregate_comparison(
@@ -303,39 +464,34 @@ def _aggregate_comparison(
     naive_results: list[BacktestResult],
     quantile_results: list[BacktestResult],
 ) -> Any:
-    """將多個 fold 的結果聚合為單一 StrategyComparison（平均）。"""
+    """將多個 fold 的結果以交易筆數加權聚合為單一 StrategyComparison。"""
 
-    def avg(results: list[BacktestResult], attr: str) -> float:
-        return float(np.mean([getattr(r, attr) for r in results])) if results else 0.0
+    def pool(results: list[BacktestResult], strategy: str) -> BacktestResult:
+        total_trades = int(sum(r.n_trades for r in results))
+        total_fills = int(sum(r.n_fills for r in results))
+        if total_trades > 0:
+            fill_rate = float(total_fills) / float(total_trades)
+            realized_return = (
+                float(sum(r.realized_return * r.n_trades for r in results))
+                / float(total_trades)
+            )
+        else:
+            fill_rate = 0.0
+            realized_return = 0.0
+        return BacktestResult(
+            H=H,
+            strategy=strategy,
+            fill_rate=fill_rate,
+            realized_return=realized_return,
+            n_trades=total_trades,
+            n_fills=total_fills,
+        )
 
-    def total(results: list[BacktestResult], attr: str) -> int:
-        return int(sum(getattr(r, attr) for r in results))
-
-    game = BacktestResult(
-        H=H,
-        strategy="game",
-        fill_rate=avg(game_results, "fill_rate"),
-        realized_return=avg(game_results, "realized_return"),
-        n_trades=total(game_results, "n_trades"),
-        n_fills=total(game_results, "n_fills"),
+    return compare_strategies(
+        pool(game_results, "game"),
+        pool(naive_results, "naive"),
+        pool(quantile_results, "quantile"),
     )
-    naive = BacktestResult(
-        H=H,
-        strategy="naive",
-        fill_rate=avg(naive_results, "fill_rate"),
-        realized_return=avg(naive_results, "realized_return"),
-        n_trades=total(naive_results, "n_trades"),
-        n_fills=total(naive_results, "n_fills"),
-    )
-    quantile = BacktestResult(
-        H=H,
-        strategy="quantile",
-        fill_rate=avg(quantile_results, "fill_rate"),
-        realized_return=avg(quantile_results, "realized_return"),
-        n_trades=total(quantile_results, "n_trades"),
-        n_fills=total(quantile_results, "n_fills"),
-    )
-    return compare_strategies(game, naive, quantile)
 
 
 __all__ = [

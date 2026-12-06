@@ -452,6 +452,21 @@ def sbl_twse_cache_path(cache_dir: Path, trade_date: str, stock_no: str | None =
     return safe_cache_path(cache_dir, "sbl", "twse", f"{norm_date}.json")
 
 
+def sbl_twse_range_cache_path(
+    cache_dir: Path,
+    start_date: str,
+    end_date: str,
+    stock_no: str | None = None,
+) -> Path:
+    """Return validated atomic cache path for a TWSE SBL multi-day range JSON payload."""
+    norm_start = validate_date_key(start_date)
+    norm_end = validate_date_key(end_date)
+    if stock_no:
+        norm_sym = validate_symbol_key(stock_no)
+        return safe_cache_path(cache_dir, "sbl", "twse", f"range_{norm_start}_{norm_end}_{norm_sym}.json")
+    return safe_cache_path(cache_dir, "sbl", "twse", f"range_{norm_start}_{norm_end}.json")
+
+
 def sbl_tpex_cache_path(cache_dir: Path, trade_date: str, stock_no: str | None = None) -> Path:
     """Return validated atomic cache path for a TPEx SBL daily JSON payload."""
     norm_date = validate_date_key(trade_date)
@@ -459,6 +474,23 @@ def sbl_tpex_cache_path(cache_dir: Path, trade_date: str, stock_no: str | None =
         norm_sym = validate_symbol_key(stock_no)
         return safe_cache_path(cache_dir, "sbl", "tpex", f"{norm_date}_{norm_sym}.json")
     return safe_cache_path(cache_dir, "sbl", "tpex", f"{norm_date}.json")
+
+
+def _payload_has_sbl_rows(payload: dict[str, Any]) -> bool:
+    rows = payload.get("data")
+    return isinstance(rows, list) and len(rows) > 0
+
+
+def _read_fresh_sbl_json(cache_path: Path, max_age_sec: float | None = None) -> dict[str, Any] | None:
+    if max_age_sec is not None and cache_path.is_file():
+        try:
+            age = time.time() - cache_path.stat().st_mtime
+            if age > max_age_sec:
+                return None
+        except OSError:
+            return None
+    payload = read_json(cache_path)
+    return payload if isinstance(payload, dict) else None
 
 
 def fetch_sbl_day_twse(
@@ -496,11 +528,72 @@ def fetch_sbl_day_twse(
             delay_sec=delay_sec,
             max_backoff_sec=max_backoff_sec,
         )
-        atomic_write_json(cache_path, payload)
+        # Skip caching empty intraday payloads for today or future dates.
+        is_today_or_future = date.fromisoformat(norm_date) >= date.today()
+        if not (is_today_or_future and not _payload_has_sbl_rows(payload)):
+            atomic_write_json(cache_path, payload)
 
     return parse_twse_sbl_payload(
         payload,
         norm_date,
+        str(cache_path),
+        stock_no=norm_sym,
+        rate_min_pct=rate_min_pct,
+        rate_max_pct=rate_max_pct,
+    )
+
+
+def fetch_sbl_range_twse(
+    start_date: str,
+    end_date: str,
+    cache_dir: Path,
+    delay_sec: float = 0.35,
+    *,
+    stock_no: str | None = None,
+    response_format: str = "json",
+    max_retries: int = 3,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+    rate_min_pct: float = RATE_MIN_PCT,
+    rate_max_pct: float = RATE_MAX_PCT,
+    max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
+    max_age_sec: float | None = None,
+) -> pd.DataFrame:
+    """Fetch a multi-day range of TWSE public SBL transactions in a single request."""
+    norm_start = validate_date_key(start_date)
+    norm_end = validate_date_key(end_date)
+    if norm_start > norm_end:
+        return pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
+    if response_format.strip().lower() != "json":
+        raise ValueError(f"Unsupported response_format={response_format!r}; only 'json' is supported")
+
+    norm_sym = validate_symbol_key(stock_no) if stock_no else None
+    cache_path = sbl_twse_range_cache_path(Path(cache_dir), norm_start, norm_end, norm_sym)
+
+    payload = _read_fresh_sbl_json(cache_path, max_age_sec=max_age_sec)
+    if not isinstance(payload, dict):
+        params: dict[str, str] = {
+            "response": "json",
+            "startDate": norm_start.replace("-", ""),
+            "endDate": norm_end.replace("-", ""),
+        }
+        if norm_sym:
+            params["stockNo"] = norm_sym
+        url = f"{TWSE_SBL_URL}?{urllib.parse.urlencode(params)}"
+        payload = _http_get_json_with_retry(
+            url,
+            timeout=timeout,
+            max_retries=max_retries,
+            delay_sec=delay_sec,
+            max_backoff_sec=max_backoff_sec,
+        )
+        # Skip caching empty responses when the range includes today/future dates.
+        includes_today_or_future = date.fromisoformat(norm_end) >= date.today()
+        if not (includes_today_or_future and not _payload_has_sbl_rows(payload)):
+            atomic_write_json(cache_path, payload)
+
+    return parse_twse_sbl_payload(
+        payload,
+        norm_start,
         str(cache_path),
         stock_no=norm_sym,
         rate_min_pct=rate_min_pct,

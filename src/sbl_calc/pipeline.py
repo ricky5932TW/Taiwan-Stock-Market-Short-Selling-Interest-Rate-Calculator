@@ -529,7 +529,9 @@ def _load_offline_sbl(
             rate_max_pct=cfg.rate_max_pct,
         )
 
-    precomputed = cfg.processed_dir / "sbl_daily.parquet"
+    precomputed = cfg.processed_dir / "sbl_daily_clean.parquet"
+    if not precomputed.is_file():
+        precomputed = cfg.processed_dir / "sbl_daily.parquet"
     if precomputed.is_file():
         df = pd.read_parquet(precomputed)
         if not df.empty and "trade_date" in df.columns:

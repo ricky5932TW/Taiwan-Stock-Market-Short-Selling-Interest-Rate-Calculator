@@ -113,16 +113,3 @@ def split(
         for f in folds
     ]
 
-
-def __getattr__(name: str) -> Any:
-    """Backward-compatible re-export of Phase 1 split helpers."""
-    if name == "generate_walk_forward_splits":
-        return generate_walk_forward_splits
-    if name == "load_walk_forward_splits":
-        return load_walk_forward_splits
-    if name == "save_walk_forward_splits":
-        return save_walk_forward_splits
-    if name == "WalkForwardFold":
-        # Return the Phase 1 fold for isinstance compatibility across modules.
-        return _WF_Fold
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -47,15 +47,28 @@ def train_and_export(
     from sbl_calc.splits.walk_forward import load_walk_forward_splits
 
     folds = load_walk_forward_splits(splits_path)
-    last_val_start = folds[-1].val_start if folds else df["trade_date"].max()
-    train_df = df[df["trade_date"] < last_val_start]
+    # Strict causal active-SBL boundary: folds[0].train_start through folds[-1].train_end (respecting embargo).
+    train_start = folds[0].train_start if folds else str(df["trade_date"].min())
+    train_end = folds[-1].train_end if folds else str(df["trade_date"].max())
+    train_df = df[(df["trade_date"] >= train_start) & (df["trade_date"] <= train_end)]
+
+    # Select best lookback per horizon (lowest fold-averaged pinball_q50).
+    by_horizon: dict[int, list[dict[str, Any]]] = {}
+    for cell in best_cells:
+        by_horizon.setdefault(int(cell["horizon"]), []).append(cell)
+    best_lookback_per_horizon: dict[str, int] = {
+        str(h): int(min(cells_h, key=lambda c: float(c["pinball_q50"]))["lookback"])
+        for h, cells_h in sorted(by_horizon.items())
+    }
 
     bundle: dict[str, Any] = {
         "schema_version": 1,
         "lookback_windows": list(exp.lookback_windows),
         "horizons": list(exp.horizons),
         "quantiles": list(exp.quantiles),
-        "train_end": str(last_val_start),
+        "train_start": str(train_start),
+        "train_end": str(train_end),
+        "best_lookback_per_horizon": best_lookback_per_horizon,
         "cells": {},
     }
 
@@ -87,10 +100,11 @@ def train_and_export(
         bundle["cells"][key] = {
             "lookback": lb,
             "horizon": h,
+            "base_model": str(cell["best_model"]),
+            "compression": str(cell["best_compression"]),
             "feature_columns": feats,
             "medians": {k: (None if pd.isna(v) else float(v)) for k, v in medians.items()},
             "model": model,
-            "scaler": getattr(model, "scaler_", None),
         }
 
     joblib.dump(bundle, model_bundle_path)
@@ -98,7 +112,9 @@ def train_and_export(
         "schema_version": 1,
         "model_bundle": str(model_bundle_path),
         "cells": sorted(bundle["cells"].keys()),
-        "train_end": str(last_val_start),
+        "train_start": str(train_start),
+        "train_end": str(train_end),
+        "best_lookback_per_horizon": best_lookback_per_horizon,
     }
     atomic_write_json(model_bundle_path.with_suffix(".manifest.json"), manifest)
     return manifest
@@ -127,11 +143,13 @@ def load_and_predict(
         med = medians.get(col)
         x[col] = x[col].fillna(0.0 if med is None else med).fillna(0.0)
     model = cell["model"]
+    x_arr = x.to_numpy(dtype=float)
+    # CompressedRegressor already applies self.scaler_.transform() inside predict().
+    # Only apply an external scaler if a legacy raw estimator without scaler_ is loaded.
     scaler = cell.get("scaler")
-    if scaler is not None:
-        x_arr = scaler.transform(x.to_numpy(dtype=float))
-        return np.asarray(model.predict(x_arr), dtype=float)
-    return np.asarray(model.predict(x.to_numpy(dtype=float)), dtype=float)
+    if scaler is not None and not hasattr(model, "scaler_"):
+        x_arr = scaler.transform(x_arr)
+    return np.asarray(model.predict(x_arr), dtype=float)
 
 
 __all__ = ["train_and_export", "load_and_predict"]

@@ -1,9 +1,11 @@
 """Train and export the Phase 3 GAME-01 hazard rate model on real Phase 1 data.
 
-Trains per-horizon binary classifiers (target_has_fill_H) on the causal training
-set (trade_date < last fold val_start) using Phase 1 feature columns with the
-lending rate r prepended as the first feature. Applies monotonic projection and
-exports models/hazard_rate_model.pkl.
+Trains per-horizon fill-probability classifiers via rate-grid expansion on the
+strictly causal active-SBL training set
+(folds[0].train_start <= trade_date <= folds[-1].train_end, excluding pre-SBL
+warmup rows and respecting the 20-day embargo before the final validation fold)
+using `train_hazard_rate_model` from `src/game/hazard_rate.py`.
+Exports `models/hazard_rate_model.pkl`.
 """
 
 from __future__ import annotations
@@ -12,9 +14,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
 
-from game.hazard_rate import _prepend_rate, save_hazard_rate_model
+from game.fill_probability import FillProbabilityPipeline
+from game.hazard_rate import (
+    DEFAULT_RATE_GRID,
+    save_hazard_rate_model,
+    train_hazard_rate_model,
+)
 from sbl_calc.config import HORIZONS
 from sbl_calc.features.builder import list_feature_columns
 from sbl_calc.splits.walk_forward import load_walk_forward_splits
@@ -23,7 +29,6 @@ from sbl_calc.splits.walk_forward import load_walk_forward_splits
 FEATURES_PATH = Path("data/processed/features_targets.parquet")
 SPLITS_PATH = Path("data/processed/walk_forward_splits.json")
 MODEL_PATH = Path("models/hazard_rate_model.pkl")
-RANDOM_STATE = 20250101
 
 
 def main() -> None:
@@ -32,57 +37,79 @@ def main() -> None:
     print(f"Loaded {len(df)} rows, {len(feature_cols)} feature columns")
 
     folds = load_walk_forward_splits(SPLITS_PATH)
-    last_val_start = folds[-1].val_start
-    print(f"Last fold val_start: {last_val_start}")
+    train_start = folds[0].train_start
+    train_end = folds[-1].train_end
+    print(
+        f"Causal training window: {train_start} .. {train_end} "
+        f"(embargo={folds[-1].embargo_days}d, val_start={folds[-1].val_start})"
+    )
 
-    # Causal training set: trade_date < last fold val_start (maximal causal set).
-    train_df = df[df["trade_date"] < last_val_start].copy()
-    print(f"Causal training rows: {len(train_df)}")
+    # Strictly causal active-SBL training set (excluding pre-SBL warmup rows & respecting embargo).
+    train_df = df[
+        (df["trade_date"] >= train_start) & (df["trade_date"] <= train_end)
+    ].copy()
+    print(
+        f"Causal training rows ({train_start} <= trade_date <= {train_end}): {len(train_df)}"
+    )
 
-    X = train_df[feature_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    X = (
+        train_df[feature_cols]
+        .apply(pd.to_numeric, errors="coerce")
+        .to_numpy(dtype=float)
+    )
 
-    # Impute missing values with train medians (training-serving parity).
-    medians = pd.Series(np.nanmedian(X, axis=0), index=feature_cols)
-    X = pd.DataFrame(X, columns=feature_cols).fillna(medians).to_numpy(dtype=float)
-
-    # Build rate-conditioned training data per horizon.
-    classifiers = {}
+    y_dict: dict[int, np.ndarray] = {}
+    max_rates_dict: dict[int, np.ndarray] = {}
     for h in HORIZONS:
-        has_fill_col = f"target_has_fill_{h}"
-        max_rate_col = f"target_max_rate_{h}"
-        has_fill = pd.to_numeric(train_df[has_fill_col], errors="coerce").to_numpy(dtype=float)
-        max_rate = pd.to_numeric(train_df[max_rate_col], errors="coerce").to_numpy(dtype=float)
-        # Rate offered: observed clearing rate when filled, else upper bound 20%.
-        r = np.where(np.isfinite(max_rate), max_rate, 20.0)
+        has_fill = pd.to_numeric(
+            train_df[f"target_has_fill_{h}"], errors="coerce"
+        ).to_numpy(dtype=float)
+        max_rate = pd.to_numeric(
+            train_df[f"target_max_rate_{h}"], errors="coerce"
+        ).to_numpy(dtype=float)
+        y_dict[h] = has_fill
+        max_rates_dict[h] = max_rate
         mask = np.isfinite(has_fill)
         print(
             f"H={h}: labeled={int(mask.sum())}/{len(has_fill)}, "
             f"fill_rate={float(has_fill[mask].mean()):.4f}"
         )
 
-        # Prepend rate as first feature column.
-        X_h = np.hstack([r.reshape(-1, 1), X])
-        clf = LogisticRegression(
-            max_iter=1000, random_state=RANDOM_STATE, class_weight="balanced"
-        )
-        clf.fit(X_h[mask], has_fill[mask])
-        classifiers[str(h)] = clf
-        print(f"H={h}: trained classifier on {int(mask.sum())} samples")
+    bundle = train_hazard_rate_model(
+        X,
+        y_dict,
+        horizons=HORIZONS,
+        base_model="logistic",
+        max_rates_dict=max_rates_dict,
+        rate_grid=DEFAULT_RATE_GRID,
+        feature_columns=feature_cols,
+        train_end=train_end,
+    )
 
-    n_features = X.shape[1] + 1  # rate + features
-    bundle = {
-        "schema_version": 1,
-        "base_model": "logistic",
-        "horizons": list(HORIZONS),
-        "n_features": n_features,
-        "feature_columns": ["rate"] + list_feature_columns(),
-        "classifiers": classifiers,
-        "random_state": RANDOM_STATE,
-        "rate_prepended": True,
-    }
+    # Verify rate coefficient is strictly negative for all horizons.
+    print("\nStandardized rate coefficients:")
+    for h in HORIZONS:
+        coef = bundle["rate_coefs"].get(str(h))
+        print(f"  H={h}: rate_coef={coef:.6f}")
+        if coef is None or coef >= 0.0:
+            raise RuntimeError(
+                f"Expected strictly negative rate_coef for H={h}, got {coef}"
+            )
 
     save_hazard_rate_model(bundle, MODEL_PATH)
-    print(f"Exported hazard rate model to {MODEL_PATH}")
+    print(f"\nExported hazard rate model to {MODEL_PATH}")
+
+    # Sanity check: sample P(fill | r, H) on training median features.
+    pipeline = FillProbabilityPipeline(model_bundle=bundle)
+    sample_rates = [0.5, 2.0, 5.0, 10.0, 16.0]
+    grid_probs = pipeline.scan_rates(sample_rates, features=None)
+    print("\nSample P(fill | r, H) on training median features:")
+    header = "  rate%  | " + " | ".join(f"H={h:>2d}  " for h in HORIZONS)
+    print(header)
+    print("  " + "-" * (len(header) - 2))
+    for r_val, row in zip(sample_rates, grid_probs):
+        vals = " | ".join(f"{p:6.4f}" for p in row)
+        print(f"  {r_val:5.1f}% | {vals}")
 
 
 if __name__ == "__main__":

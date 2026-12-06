@@ -40,9 +40,11 @@ def _make_base_estimator(name: str) -> BaseEstimator:
             hidden_layer_sizes=(32, 16),
             activation="relu",
             solver="adam",
-            alpha=1e-3,
-            max_iter=100,
-            early_stopping=False,
+            alpha=1e-2,
+            max_iter=500,
+            early_stopping=True,
+            n_iter_no_change=15,
+            validation_fraction=0.1,
             random_state=RANDOM_STATE,
         )
     raise ValueError(f"Unknown base model: {name!r}; expected one of {sorted(BASE_MODELS)}")
@@ -122,10 +124,11 @@ def build_model(
 
 
 class _SGDQuantile(BaseEstimator, RegressorMixin):
-    """Fast linear quantile regressor via SGD on the pinball loss (no LP solver).
+    """Fast linear quantile regressor via mini-batch Adam/SGD on the pinball loss.
 
     A dependency-light replacement for ``QuantileRegressor`` (whose HiGHS LP solver is
-    far too slow on ~38k rows). Uses the pinball subgradient with a decaying step size.
+    far too slow on ~38k rows). Runs multi-epoch mini-batch optimization with proper
+    L2 regularization and decaying step size for accurate 5-quantile spread.
     """
 
     def __init__(
@@ -133,36 +136,75 @@ class _SGDQuantile(BaseEstimator, RegressorMixin):
         quantile: float = 0.5,
         alpha: float = 1e-4,
         max_iter: int = 500,
+        batch_size: int = 512,
+        n_epochs: int = 25,
+        lr: float = 0.05,
         random_state: int = RANDOM_STATE,
     ) -> None:
         self.quantile = quantile
         self.alpha = alpha
         self.max_iter = max_iter
+        self.batch_size = batch_size
+        self.n_epochs = n_epochs
+        self.lr = lr
         self.random_state = random_state
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "_SGDQuantile":
         X_arr = np.asarray(X, dtype=float)
         y_arr = np.asarray(y, dtype=float)
         n, d = X_arr.shape
-        rng = np.random.default_rng(self.random_state)
-        coef = np.zeros(d, dtype=float)
-        intercept = float(np.median(y_arr)) if y_arr.size else 0.0
         q = float(self.quantile)
-        # Standardise features for stable SGD, remember scaling for predict.
         self.mean_ = X_arr.mean(axis=0)
         self.scale_ = X_arr.std(axis=0)
         self.scale_[self.scale_ == 0.0] = 1.0
         Xs = (X_arr - self.mean_) / self.scale_
-        lr0 = 0.1
-        for it in range(self.max_iter):
-            lr = lr0 / (1.0 + it * 0.01)
-            idx = rng.integers(0, n)
-            xi = Xs[idx]
-            err = y_arr[idx] - (float(xi @ coef) + intercept)
-            # Pinball subgradient wrt prediction.
-            g = -(q if err > 0 else (q - 1.0))
-            coef -= lr * (g * xi - self.alpha * coef)
-            intercept -= lr * g
+
+        coef = np.zeros(d, dtype=float)
+        intercept = float(np.quantile(y_arr, q)) if y_arr.size else 0.0
+        if n == 0:
+            self.coef_ = coef
+            self.intercept_ = intercept
+            return self
+
+        rng = np.random.default_rng(self.random_state)
+        eff_batch = min(self.batch_size, max(16, n // 10))
+        eff_batch = min(eff_batch, n)
+
+        # Adam moments for stable, fast convergence across diverse feature/target scales.
+        m_w = np.zeros(d, dtype=float)
+        v_w = np.zeros(d, dtype=float)
+        m_b = 0.0
+        v_b = 0.0
+        beta1, beta2, eps = 0.9, 0.999, 1e-8
+        step = 0
+
+        for epoch in range(self.n_epochs):
+            perm = rng.permutation(n)
+            lr_epoch = self.lr / (1.0 + 0.05 * epoch)
+            for start in range(0, n, eff_batch):
+                idx = perm[start : start + eff_batch]
+                xb = Xs[idx]
+                yb = y_arr[idx]
+                err = yb - (xb @ coef + intercept)
+                # Pinball subgradient wrt prediction: -q if err > 0 else (1 - q).
+                g = np.where(err > 0.0, -q, 1.0 - q)
+                grad_w = (xb.T @ g) / len(idx) + self.alpha * coef
+                grad_b = float(np.mean(g))
+
+                step += 1
+                m_w = beta1 * m_w + (1.0 - beta1) * grad_w
+                v_w = beta2 * v_w + (1.0 - beta2) * (grad_w * grad_w)
+                m_b = beta1 * m_b + (1.0 - beta1) * grad_b
+                v_b = beta2 * v_b + (1.0 - beta2) * (grad_b * grad_b)
+
+                m_w_hat = m_w / (1.0 - beta1**step)
+                v_w_hat = v_w / (1.0 - beta2**step)
+                m_b_hat = m_b / (1.0 - beta1**step)
+                v_b_hat = v_b / (1.0 - beta2**step)
+
+                coef -= lr_epoch * m_w_hat / (np.sqrt(v_w_hat) + eps)
+                intercept -= lr_epoch * m_b_hat / (np.sqrt(v_b_hat) + eps)
+
         self.coef_ = coef
         self.intercept_ = intercept
         return self

@@ -71,14 +71,28 @@ def test_term_structure_and_pareto(tmp_path):
         for pt in frontiers[H]:
             assert "rate" in pt and "fill_rate" in pt and "expected_return" in pt
 
-    # Expected return formula.
-    er = expected_return(0.05, 5, 0.5, annual_rate=0.05)
-    assert er == pytest.approx(0.05 * 0.5 - 0.05 * 5 / 252.0)
+    # Expected return formula aligned with Phase 3 (expected_loan_days=20.0).
+    er = expected_return(5.0, 5, 0.5, annual_rate=2.0, expected_loan_days=20.0)
+    assert er == pytest.approx(0.5 * 5.0 - 0.5 * 2.0 * (5.0 / 20.0))
 
     # Plot output.
     plot_path = tmp_path / "term_structure.png"
     term_structure_plot(surv_df, plot_path)
     assert plot_path.exists() and plot_path.stat().st_size > 0
+
+    # Strategy tagging: normalized [0, 1] balanced point and Phase-3-aligned ordering.
+    synthetic_frontier = {
+        5: [
+            {"horizon": 5, "rate": 1.0, "fill_rate": 0.90, "expected_return": 0.85},
+            {"horizon": 5, "rate": 3.0, "fill_rate": 0.85, "expected_return": 2.48},
+            {"horizon": 5, "rate": 6.0, "fill_rate": 0.78, "expected_return": 4.57},
+            {"horizon": 5, "rate": 10.0, "fill_rate": 0.60, "expected_return": 5.80},
+        ]
+    }
+    syn_tagged = tag_strategies(synthetic_frontier)[5]
+    assert syn_tagged["conservative"]["rate"] <= syn_tagged["balanced"]["rate"] <= syn_tagged["aggressive"]["rate"]
+    assert syn_tagged["conservative"]["fill_rate"] >= syn_tagged["balanced"]["fill_rate"] >= syn_tagged["aggressive"]["fill_rate"]
+    assert syn_tagged["balanced"]["rate"] != syn_tagged["aggressive"]["rate"]
 
     tagged = tag_strategies(frontiers)
     pareto_path = tmp_path / "pareto.png"
@@ -133,17 +147,28 @@ def test_information_decay_and_violation(tmp_path):
     violation = violation_rate(quantile_preds, y_true)
     assert "per_horizon_crossing" in violation
     assert "cross_horizon_conflicts" in violation
+    assert "mean_crossing_rate" in violation
+    assert "mean_conflict_rate" in violation
     assert "overall_violation_rate" in violation
+    assert set(violation["cross_horizon_conflicts"].keys()) == {"H1_vs_H3", "H3_vs_H5", "H5_vs_H20"}
     assert 0.0 <= violation["overall_violation_rate"] <= 1.0
+
+    # Verify non-median quantile conflict (q=0.1 only) is detected.
+    q_h1 = pd.DataFrame(np.tile([2.0, 2.5, 3.0, 3.5, 4.0], (10, 1)), columns=[0.1, 0.25, 0.5, 0.75, 0.9])
+    q_h3 = pd.DataFrame(np.tile([1.5, 2.5, 3.0, 3.5, 4.0], (10, 1)), columns=[0.1, 0.25, 0.5, 0.75, 0.9])
+    v_non_med = violation_rate({1: q_h1, 3: q_h3})
+    assert v_non_med["cross_horizon_conflicts"]["H1_vs_H3"] == pytest.approx(1.0)
 
     # Violation plot.
     viol_path = tmp_path / "violation.png"
     violation_comparison_plot(violation, viol_path)
     assert viol_path.exists() and viol_path.stat().st_size > 0
 
-    # CSV output.
+    # CSV output with consistent metric naming.
     csv_path = tmp_path / "cross_horizon.csv"
     written = write_csv(violation, csv_path)
     assert written.exists()
     csv_df = pd.read_csv(csv_path)
     assert "metric" in csv_df.columns and "value" in csv_df.columns
+    assert "H1_vs_H3_conflict_rate" in set(csv_df["metric"])
+    assert "mean_conflict_rate" in set(csv_df["metric"])

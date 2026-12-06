@@ -1,193 +1,273 @@
 <!DOCTYPE html>
-<html lang="zh-Hant" data-theme="bloomberg">
+<html lang="zh-Hant" data-theme="bloomberg" data-kdir="tw">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>台股雙向借券出借利率計算機</title>
+  <title>台股雙向借券出借利率計算機 — Bloomberg SBL Terminal</title>
   <link rel="icon" href="data:," />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div class="terminal-shell">
-    <!-- TOP BAR (延續 投資決策平台 終端風格) -->
+    <!-- TOP COMMAND BAR (Bloomberg Terminal Aesthetic matching 投資決策平台) -->
     <header class="terminal-header">
       <div class="utility-bar">
         <div class="symbol-bar-left">
           <div class="brand-mark">
-            <span class="brand-dot" aria-hidden="true"></span>
-            <span class="brand-title">SBL 借券利率推論</span>
-            <span class="brand-ver mono">v1</span>
+            <span class="brand-tag mono">SBL</span>
+            <span class="brand-title">台股雙向借券出借利率計算機</span>
           </div>
-          <form class="symbol-search-wrap" id="symbolForm" autocomplete="off">
+
+          <form class="symbol-search-wrap is-prompting" id="symbolForm" autocomplete="off">
             <input
               type="text"
               id="symbolInput"
               class="symbol-input mono"
-              placeholder="輸入台股代號 (如 2330 / 2317 / 0050)"
+              placeholder="輸入台股代號"
               autocomplete="off"
               spellcheck="false"
               aria-label="輸入台股代號"
-              value="2330"
             />
-            <button type="submit" id="symbolSubmitBtn" class="symbol-go-btn mono">查詢</button>
+            <button type="submit" id="symbolSubmitBtn" class="symbol-go-btn mono">GO</button>
           </form>
-          <div class="quick-symbols mono" aria-label="常用範例標的">
-            <button type="button" class="chip-btn" data-quick-symbol="2330">2330</button>
-            <button type="button" class="chip-btn" data-quick-symbol="2317">2317</button>
-            <button type="button" class="chip-btn" data-quick-symbol="2454">2454</button>
-            <button type="button" class="chip-btn" data-quick-symbol="0050">0050</button>
+
+          <div class="btn-group quick-symbols mono" aria-label="常用範例標的">
+            <button type="button" class="t-btn" data-quick-symbol="2330">2330</button>
+            <button type="button" class="t-btn" data-quick-symbol="2317">2317</button>
+            <button type="button" class="t-btn" data-quick-symbol="2454">2454</button>
+            <button type="button" class="t-btn" data-quick-symbol="2603">2603</button>
+          </div>
+
+          <div class="ctrl-sep" aria-hidden="true"></div>
+
+          <label class="haircut-control mono" for="haircutSelect" title="保守利率折扣（抵銷 max_rate 樂觀偏差）">
+            <span class="ctrl-label">折扣</span>
+            <select id="haircutSelect" class="t-select mono" aria-label="保守利率折扣（抵銷 max_rate 樂觀偏差）">
+              <option value="1.0" selected>100% 原值</option>
+              <option value="0.95">95%</option>
+              <option value="0.9">90% 建議</option>
+              <option value="0.85">85%</option>
+              <option value="0.8">80%</option>
+            </select>
+          </label>
+
+          <div class="ctrl-sep" aria-hidden="true"></div>
+
+          <div class="horizon-control">
+            <span class="ctrl-label mono">天期</span>
+            <div class="btn-group horizon-btn-group mono" id="horizonTabs" role="group" aria-label="選擇預測等待天期">
+              <button type="button" class="t-btn active" data-horizon="1">1D</button>
+              <button type="button" class="t-btn" data-horizon="3">3D</button>
+              <button type="button" class="t-btn" data-horizon="5">5D</button>
+              <button type="button" class="t-btn" data-horizon="20">20D</button>
+            </div>
           </div>
         </div>
 
         <div class="terminal-controls">
-          <div class="active-quote mono" id="activeQuoteBar">尚未查詢標的</div>
+          <div class="active-quote mono" id="activeQuoteBar">READY</div>
           <div class="nav-health-pill mono" id="navHealthPill" title="本地伺服器與已載入模型狀態">
             <span class="nav-health-led" id="navHealthLed" aria-hidden="true"></span>
-            <span id="navHealthText">檢查中…</span>
+            <span id="navHealthText">CHECKING…</span>
           </div>
         </div>
       </div>
     </header>
 
-    <!-- MAIN CONTENT -->
-    <main class="sbl-workspace">
-      <!-- 狀態提示區 (success / warning / error) -->
-      <section class="status-banner" id="statusBanner" role="status" aria-live="polite" hidden>
-        <div class="status-banner-head">
-          <span class="status-badge mono" id="statusBadge">STATUS</span>
-          <strong class="status-title" id="statusTitle"></strong>
-        </div>
-        <p class="status-message" id="statusMessage"></p>
-        <div class="status-source mono" id="statusSource" hidden></div>
-      </section>
+    <!-- RESEARCH TARGET BAR -->
+    <section class="target-bar" id="targetBar" aria-label="目前研究標的與更新狀態">
+      <div class="target-main">
+        <span class="target-label">研究標的</span>
+        <strong class="target-symbol mono" id="targetSymbolDisplay">--</strong>
+        <span class="target-quote mono" id="targetQuoteDisplay">--</span>
+      </div>
+      <div class="status-banner" id="statusBanner" role="status" aria-live="polite" hidden>
+        <span class="status-badge mono" id="statusBadge">STATUS</span>
+        <strong class="status-title" id="statusTitle"></strong>
+        <span class="status-message" id="statusMessage"></span>
+        <span class="status-source mono" id="statusSource" hidden></span>
+      </div>
+      <div class="target-meta mono">
+        <span class="target-status" id="targetStatusBadge">
+          <i class="target-status-dot" aria-hidden="true"></i>
+          <span id="targetStatusText">待查詢</span>
+        </span>
+      </div>
+    </section>
 
-      <!-- 標的摘要列 -->
-      <section class="pane pane-summary" id="summaryPane" hidden>
+    <!-- EXECUTIVE KPI STRIP -->
+    <section class="kpi-strip mono" id="kpiStrip" aria-label="核心推論指標">
+      <div class="kpi-cell kpi-primary">
+        <div class="kpi-head">
+          <span class="kpi-label">最佳掛單 r*</span>
+          <span class="kpi-sub" id="kpiHorizonBadge">1D</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val accent-val" id="kpiRStar">--%</strong>
+          <span class="kpi-delta" id="kpiHaircutDelta"></span>
+        </div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">預期成交機率</span>
+          <span class="kpi-sub">P(FILL | r*)</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val cyan-val" id="kpiFillProb">--%</strong>
+          <span class="kpi-delta" id="kpiPredRate"></span>
+        </div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">年化期望報酬</span>
+          <span class="kpi-sub">E[R_ann]</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val" id="kpiExpRet">-- %/年</strong>
+        </div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">重疊撮合區間</span>
+          <span class="kpi-sub" id="kpiOverlapWidth">WIDTH --</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val amber-val" id="kpiOverlapZone">--</strong>
+        </div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">最新收盤 / 20D波動率</span>
+          <span class="kpi-sub" id="kpiAsOfDate">--</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val" id="kpiCloseVol">--</strong>
+        </div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">近期借券 VWAP / 活躍度</span>
+          <span class="kpi-sub" id="kpiDaysSince">--</span>
+        </div>
+        <div class="kpi-val-row">
+          <strong class="kpi-val" id="kpiVwapActive">--</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN VISUAL WORKBENCH -->
+    <main class="workbench-grid" id="workbenchMain">
+      <!-- PANEL 1: 1-YEAR SYNCHRONIZED 3-PANE CHART -->
+      <section class="pane pane-chart" id="chartPane">
         <header class="pane-head">
           <div class="head-left">
-            <h2 class="pane-title">標的與借券現況</h2>
-            <span class="head-sym mono" id="summarySymbol">--</span>
+            <span class="pane-code mono">GP</span>
+            <h2 class="pane-title">1年同步走勢：K棒 × 波動率 × 歷史借券利率與量能</h2>
+            <span class="head-sym mono" id="chartSymbolTag">--</span>
           </div>
-          <span class="pane-ts mono" id="summaryTimestamp">--</span>
+          <div class="pane-legend-inline mono" id="chartTopLegend">
+            <span class="leg-item"><i class="leg-dot" style="background:var(--accent)"></i>均線</span>
+            <span class="leg-item"><i class="leg-dot" style="background:var(--vwap)"></i>20D波動率%</span>
+            <span class="leg-item"><i class="leg-dot" style="background:var(--accent-2)"></i>借券VWAP</span>
+            <span class="leg-item"><i class="leg-dot" style="background:var(--ma3)"></i>借券MAX</span>
+            <span class="leg-item"><i class="leg-band"></i>推薦區間 &amp; r*</span>
+          </div>
         </header>
-        <div class="kpi-grid mono" id="marketSummaryGrid">
-          <div class="kpi-cell">
-            <span class="kpi-label">最新收盤價</span>
-            <strong class="kpi-val" id="kpiClose">--</strong>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">最近借券 VWAP 利率</span>
-            <strong class="kpi-val" id="kpiLastVwap">--</strong>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">最近借券最高利率</span>
-            <strong class="kpi-val" id="kpiLastMax">--</strong>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">20日借券活躍度</span>
-            <strong class="kpi-val" id="kpiActiveRatio">--</strong>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">距上次成交(交易日)</span>
-            <strong class="kpi-val" id="kpiDaysSince">--</strong>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">融資餘額(張)</span>
-            <strong class="kpi-val" id="kpiMargin">--</strong>
-          </div>
-        </div>
-      </section>
 
-      <!-- 保守 / 平衡 / 積極 分位策略卡片 -->
-      <section class="pane pane-strategies" id="strategiesPane" hidden>
-        <header class="pane-head">
-          <div class="head-left">
-            <h2 class="pane-title">分位策略推薦利率</h2>
-            <span class="pane-tag mono" id="strategyHorizonTag">基準週期：5 天</span>
+        <div class="chart-stage" id="historyChartWrap">
+          <div class="chart-toolbar mono">
+            <div class="chart-toolbar-left">
+              <div class="btn-group" id="timeframeTabs" role="group" aria-label="選擇K線週期">
+                <button type="button" class="t-btn active" data-timeframe="D">日K</button>
+                <button type="button" class="t-btn" data-timeframe="W">週K</button>
+                <button type="button" class="t-btn" data-timeframe="M">月K</button>
+              </div>
+              <div class="btn-group" role="group" aria-label="K線縮放控制">
+                <button type="button" class="t-btn" id="chartZoomInBtn" title="放大K線">＋</button>
+                <button type="button" class="t-btn" id="chartZoomOutBtn" title="縮小K線">－</button>
+                <button type="button" class="t-btn" id="chartZoomResetBtn" title="重置顯示範圍">重置</button>
+              </div>
+            </div>
+            <span class="chart-hint">拖曳平移 · 滾輪縮放 · 雙擊重置</span>
           </div>
-          <div class="head-tools mono" id="strategyHorizonTabs" role="group" aria-label="切換策略展示週期">
-            <button type="button" class="chip-btn" data-horizon="1">1天</button>
-            <button type="button" class="chip-btn" data-horizon="3">3天</button>
-            <button type="button" class="chip-btn active" data-horizon="5">5天</button>
-            <button type="button" class="chip-btn" data-horizon="20">20天</button>
+          <div class="chart-readout mono" id="historyReadout">移動游標檢視 OHLCV、20D 波動率、歷史借券利率與借券成交張數</div>
+          <div class="chart-canvas-wrap" id="historyCanvasWrap">
+            <canvas id="historyChartCanvas" class="term-canvas" aria-label="一年日K、波動率、歷史借券利率與借券成交量能同步圖表"></canvas>
+            <div class="chart-empty mono" id="historyChartEmpty" hidden>尚無歷史序列資料</div>
           </div>
-        </header>
-        <div class="strategy-grid" id="strategyCards">
-          <article class="strategy-card" data-strategy="conservative">
-            <div class="strategy-head">
-              <span class="strategy-name">保守策略</span>
-              <span class="strategy-q mono">高利率・低成交機率</span>
-            </div>
-            <div class="strategy-rate mono" id="cardRateConservative">--%</div>
-            <div class="strategy-meta mono">
-              <span>預期成交率 <b id="cardFillConservative">--%</b></span>
-              <span>期望收益 <b id="cardErConservative">--</b></span>
-            </div>
-          </article>
-          <article class="strategy-card is-featured" data-strategy="balanced">
-            <div class="strategy-head">
-              <span class="strategy-name">平衡策略</span>
-              <span class="strategy-q mono">收益與成交平衡</span>
-            </div>
-            <div class="strategy-rate mono" id="cardRateBalanced">--%</div>
-            <div class="strategy-meta mono">
-              <span>預期成交率 <b id="cardFillBalanced">--%</b></span>
-              <span>期望收益 <b id="cardErBalanced">--</b></span>
-            </div>
-          </article>
-          <article class="strategy-card" data-strategy="aggressive">
-            <div class="strategy-head">
-              <span class="strategy-name">積極策略</span>
-              <span class="strategy-q mono">高成交機率・快出借</span>
-            </div>
-            <div class="strategy-rate mono" id="cardRateAggressive">--%</div>
-            <div class="strategy-meta mono">
-              <span>預期成交率 <b id="cardFillAggressive">--%</b></span>
-              <span>期望收益 <b id="cardErAggressive">--</b></span>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <!-- 1 / 3 / 5 / 20 天各週期推薦利率總表 -->
-      <section class="pane pane-horizons" id="horizonsPane" hidden>
-        <header class="pane-head">
-          <div class="head-left">
-            <h2 class="pane-title">各等待週期推薦利率與預期成交率</h2>
-            <span class="pane-tag mono">H ∈ {1, 3, 5, 20} 天</span>
-          </div>
-          <span class="pane-ts mono" id="modelVersionTag">模型：--</span>
-        </header>
-        <div class="table-wrap">
-          <table class="sbl-table mono">
-            <thead>
-              <tr>
-                <th>等待週期</th>
-                <th>模型條件預測利率</th>
-                <th>期望收益最佳 r*</th>
-                <th>保守 (利率 / 成交率)</th>
-                <th>平衡 (利率 / 成交率)</th>
-                <th>積極 (利率 / 成交率)</th>
-              </tr>
-            </thead>
-            <tbody id="horizonsTableBody"></tbody>
-          </table>
         </div>
       </section>
 
-      <!-- 資料來源與推論說明 -->
-      <section class="pane pane-meta">
+      <!-- PANEL 2: LENDER VS BORROWER STANCE & OVERLAP CLEARING ZONE -->
+      <section class="pane pane-stance" id="stancePane">
         <header class="pane-head">
           <div class="head-left">
-            <h2 class="pane-title">資料來源與推論資訊</h2>
+            <span class="pane-code mono">OVLP</span>
+            <h2 class="pane-title">借出方 vs 借入方立場與重疊撮合區</h2>
+            <span class="head-sym mono" id="stanceHorizonTag">H = 1D</span>
           </div>
-          <span class="pane-ts mono" id="inferenceAtTag">推論時間：--</span>
+          <span class="pane-ts mono" id="stanceEqTag">r* --%</span>
         </header>
-        <div class="meta-body mono" id="sourceAttribution">
-          <p>請於上方輸入任一台股代號（如 <code>2330</code>），系統將自動抓取最新借券成交（TWSE）、股價（Yahoo Finance）與融資餘額（FinMind），並載入研究階段預先產出之模型進行即時推論。</p>
+
+        <div class="stance-body">
+          <!-- 2A: HORIZONTAL RANGE OVERLAP BAR -->
+          <div class="stance-block">
+            <div class="sub-head mono">
+              <span>雙方利率帶重疊視圖 (LENDER ASK vs BORROWER BID)</span>
+              <span class="sub-badge" id="overlapStatusBadge">--</span>
+            </div>
+            <div class="overlap-bar-wrap" id="overlapBarWrap">
+              <canvas id="overlapBarCanvas" class="term-canvas" aria-label="借出方與借入方利率區間重疊條圖"></canvas>
+            </div>
+          </div>
+
+          <!-- 2B: SUPPLY/DEMAND CLEARING CURVE -->
+          <div class="stance-block stance-curve-block">
+            <div class="sub-head mono">
+              <span>供需撮合曲線：P(FILL | r) vs E[R_ann(r)]</span>
+              <span class="sub-readout" id="curveReadout">游標檢視各掛單利率</span>
+            </div>
+            <div class="curve-wrap" id="clearingCurveWrap">
+              <canvas id="clearingCurveCanvas" class="term-canvas" aria-label="借入方成交機率曲線與借出方期望報酬曲線"></canvas>
+            </div>
+          </div>
+
+          <!-- 2C: 3-STRATEGY ACTION STRIP -->
+          <div class="strategy-strip mono" id="strategyStrip">
+            <div class="strat-cell">
+              <div class="strat-head">
+                <span class="strat-name">保守</span>
+                <span class="strat-tag">高成交</span>
+              </div>
+              <strong class="strat-rate" id="cardRateConservative">--%</strong>
+              <div class="strat-meta">
+                <span>成交 <b id="cardFillConservative">--%</b></span>
+                <span>ER <b id="cardErConservative">--</b></span>
+              </div>
+            </div>
+            <div class="strat-cell is-featured">
+              <div class="strat-head">
+                <span class="strat-name">平衡</span>
+                <span class="strat-tag">基準</span>
+              </div>
+              <strong class="strat-rate accent-val" id="cardRateBalanced">--%</strong>
+              <div class="strat-meta">
+                <span>成交 <b id="cardFillBalanced">--%</b></span>
+                <span>ER <b id="cardErBalanced">--</b></span>
+              </div>
+            </div>
+            <div class="strat-cell">
+              <div class="strat-head">
+                <span class="strat-name">積極</span>
+                <span class="strat-tag">追高息</span>
+              </div>
+              <strong class="strat-rate" id="cardRateAggressive">--%</strong>
+              <div class="strat-meta">
+                <span>成交 <b id="cardFillAggressive">--%</b></span>
+                <span>ER <b id="cardErAggressive">--</b></span>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

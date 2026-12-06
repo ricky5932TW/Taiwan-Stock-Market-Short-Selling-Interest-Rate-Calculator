@@ -38,14 +38,22 @@ def multi_horizon_pinball_loss(
 ) -> dict[str, float]:
     """Mean pinball loss per quantile, aggregated across all (horizon) rows supplied.
 
-    ``y_true`` / ``y_pred`` are the stacked validation predictions across horizons.
+    ``y_true`` is a 1-D array of stacked targets across horizons. ``y_pred`` may be
+    either 1-D (a point prediction evaluated against every requested quantile) or 2-D
+    of shape ``(n_rows, len(quantiles))`` where column ``j`` is scored at ``quantiles[j]``.
     Returns a dict keyed ``pinball_q{level}`` plus ``pinball_mean`` (macro-average
     across the requested quantiles) for a single scalar model-selection objective.
     """
+    pred_arr = np.asarray(y_pred, dtype=float)
+    if pred_arr.ndim == 2 and pred_arr.shape[1] != len(quantiles):
+        raise ValueError(
+            f"2-D y_pred has {pred_arr.shape[1]} columns, expected {len(quantiles)} to match quantiles"
+        )
     per_q: dict[str, float] = {}
     losses: list[float] = []
-    for q in quantiles:
-        val = pinball_loss(y_true, y_pred, q)
+    for j, q in enumerate(quantiles):
+        pred_col = pred_arr[:, j] if pred_arr.ndim == 2 else pred_arr
+        val = pinball_loss(y_true, pred_col, q)
         per_q[f"pinball_q{q:g}"] = val
         if np.isfinite(val):
             losses.append(val)

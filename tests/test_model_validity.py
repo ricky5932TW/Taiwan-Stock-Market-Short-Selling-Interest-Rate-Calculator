@@ -192,7 +192,13 @@ def test_walkforward_and_baselines(panel_data, folds):
         assert np.isfinite(bases[name]["pinball_mean"]), f"{name} pinball not finite"
 
     bundle = _build_bundle(df)
+    cell_model = bundle["cells"][f"L{lookback}_H{horizon}"]["model"]
+    probe_x = np.array([[0.5, 1.5], [0.8, 2.0]])
+    orig_pred = np.asarray(cell_model.predict(probe_x), dtype=float).copy()
     result = evaluate_cell(bundle, df, folds, lookback, horizon)
+    # Bundle model must NOT be mutated in-place by evaluate_cell.
+    after_pred = np.asarray(cell_model.predict(probe_x), dtype=float)
+    np.testing.assert_allclose(orig_pred, after_pred)
     assert "rows" in result
     assert len(result["rows"]) >= 1
     for row in result["rows"]:
@@ -220,15 +226,37 @@ def test_pinball_heatmap_and_calibration(panel_data, folds, tmp_path):
     assert heatmap_df.index.tolist() == list(LOOKBACK_WINDOWS)
     assert heatmap_df.columns.tolist() == list(HORIZONS)
 
-    # Calibration curve uses OOF predictions (not training in-sample).
-    cal = calibration_curve(grid["oof_y"], grid["oof_pred"].reshape(-1, 1))
-    assert "per_level" in cal
-    assert "mean_calibration_error" in cal
-    assert cal["n_levels"] >= 1
+    # Calibration curve & PIT on true 5-quantile (N, 5) OOF predictions.
+    rng = np.random.default_rng(42)
+    y_synth = rng.normal(loc=2.0, scale=0.8, size=2000)
+    quantiles = (0.1, 0.25, 0.5, 0.75, 0.9)
+    z_vals = np.array([-1.2816, -0.6745, 0.0, 0.6745, 1.2816])
+    q_preds = 2.0 + 0.8 * z_vals[None, :] + rng.normal(0.0, 0.02, size=(len(y_synth), 5))
+    q_preds = np.sort(q_preds, axis=1)
 
-    pit = pit_histogram(grid["oof_y"], grid["oof_pred"].reshape(-1, 1))
-    assert pit["n"] > 0
+    cal = calibration_curve(y_synth, q_preds, quantiles=quantiles)
+    assert cal["n_levels"] == 5
+    assert cal["crossing_rate"] == 0.0
+    assert cal["mean_calibration_error"] < 0.05
+    coverages = [lvl["coverage"] for lvl in cal["per_level"]]
+    assert all(coverages[i] < coverages[i + 1] for i in range(4))
+
+    pit = pit_histogram(y_synth, q_preds, quantiles=quantiles, n_bins=10)
+    assert pit["n"] == len(y_synth)
+    assert pit["crossing_rate"] == 0.0
     assert len(pit["counts"]) == 10
+    assert all(c > 0 for c in pit["counts"]), f"Degenerate PIT bins: {pit['counts']}"
+
+    # Crossings must be detected, not silently sorted away.
+    crossed = q_preds.copy()
+    q0_old = crossed[:100, 0].copy()
+    crossed[:100, 0] = crossed[:100, 1] + 0.5
+    crossed[:100, 1] = q0_old
+    cal_crossed = calibration_curve(y_synth, crossed, quantiles=quantiles)
+    assert cal_crossed["crossing_rate"] == pytest.approx(100 / len(y_synth), abs=1e-6)
+    pit_crossed = pit_histogram(y_synth, crossed, quantiles=quantiles)
+    assert pit_crossed["crossing_rate"] == pytest.approx(100 / len(y_synth), abs=1e-6)
+    assert pit_crossed["n"] == len(y_synth) - 100
 
     # CSV output via pinball_loss writer.
     out_csv = tmp_path / "model_validity.csv"
@@ -255,17 +283,20 @@ def test_feature_attribution(panel_data, folds):
     assert "feature_importances" in pi
     assert len(pi["feature_importances"]) == 2
     assert pi["feature_importances"][0]["rank"] == 1
+    assert pi["baseline_score"] != 0.0
 
     shap = shap_values(model, X, feat_names)
     assert "shap_values" in shap
     assert shap["method"] == "permutation_importance_proxy"
 
-    # Compression comparison returns per-method results.
+    # Compression comparison returns per-method leak-free OOF results.
     from eval.feature_attribution import compare_compression
 
     result = compare_compression(df, folds, lookback, horizon, compression_methods=("none", "pca"))
     assert "none" in result
     assert "pca" in result
+    assert result["none"]["n_folds"] >= 1
+    assert np.isfinite(result["none"]["oof_mae"])
 
 
 def test_plots_output(tmp_path):

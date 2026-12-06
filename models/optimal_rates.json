@@ -1,105 +1,105 @@
 {
   "1": {
     "optimal_rate": {
-      "r_star": 20.0,
-      "expected_return_max": 7.635024
+      "r_star": 2.257,
+      "expected_return_max": 0.931286
     },
     "strategies": {
       "conservative": {
         "quantile": 0.1,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.635024
+        "r_recommended": 1.3094,
+        "expected_fill_rate": 0.613884,
+        "expected_return": 0.765178
       },
       "balanced": {
         "quantile": 0.5,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.635024
+        "r_recommended": 2.2589,
+        "expected_fill_rate": 0.437194,
+        "expected_return": 0.931286
       },
       "aggressive": {
         "quantile": 0.9,
-        "r_recommended": 0.01,
-        "expected_fill_rate": 0.499766,
-        "expected_return": -0.002939
+        "r_recommended": 3.4083,
+        "expected_fill_rate": 0.246091,
+        "expected_return": 0.76336
       }
     }
   },
   "3": {
     "optimal_rate": {
-      "r_star": 20.0,
-      "expected_return_max": 7.619153
+      "r_star": 2.5457,
+      "expected_return_max": 1.50297
     },
     "strategies": {
       "conservative": {
         "quantile": 0.1,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.619153
+        "r_recommended": 1.6092,
+        "expected_fill_rate": 0.809332,
+        "expected_return": 1.245177
       },
       "balanced": {
         "quantile": 0.5,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.619153
+        "r_recommended": 2.5587,
+        "expected_fill_rate": 0.630673,
+        "expected_return": 1.502919
       },
       "aggressive": {
         "quantile": 0.9,
-        "r_recommended": 2.7267,
-        "expected_fill_rate": 0.504436,
-        "expected_return": 1.351654
+        "r_recommended": 3.6082,
+        "expected_fill_rate": 0.384304,
+        "expected_return": 1.201936
       }
     }
   },
   "5": {
     "optimal_rate": {
-      "r_star": 20.0,
-      "expected_return_max": 7.60328
+      "r_star": 2.9165,
+      "expected_return_max": 1.82306
     },
     "strategies": {
       "conservative": {
         "quantile": 0.1,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.60328
+        "r_recommended": 1.909,
+        "expected_fill_rate": 0.842232,
+        "expected_return": 1.52898
       },
       "balanced": {
         "quantile": 0.5,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.60328
+        "r_recommended": 2.9085,
+        "expected_fill_rate": 0.681533,
+        "expected_return": 1.82304
       },
       "aggressive": {
         "quantile": 0.9,
-        "r_recommended": 2.751,
-        "expected_fill_rate": 0.504436,
-        "expected_return": 1.348014
+        "r_recommended": 4.008,
+        "expected_fill_rate": 0.439131,
+        "expected_return": 1.479602
       }
     }
   },
   "20": {
     "optimal_rate": {
-      "r_star": 20.0,
-      "expected_return_max": 7.484232
+      "r_star": 4.1314,
+      "expected_return_max": 2.875612
     },
     "strategies": {
       "conservative": {
         "quantile": 0.1,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.484232
+        "r_recommended": 2.8586,
+        "expected_fill_rate": 0.914517,
+        "expected_return": 2.443251
       },
       "balanced": {
         "quantile": 0.5,
-        "r_recommended": 20.0,
-        "expected_fill_rate": 0.382148,
-        "expected_return": 7.484232
+        "r_recommended": 4.1079,
+        "expected_fill_rate": 0.798212,
+        "expected_return": 2.875439
       },
       "aggressive": {
         "quantile": 0.9,
-        "r_recommended": 2.7511,
-        "expected_fill_rate": 0.504436,
-        "expected_return": 1.229045
+        "r_recommended": 5.4073,
+        "expected_fill_rate": 0.584295,
+        "expected_return": 2.328052
       }
     }
   }

@@ -422,6 +422,18 @@ def _filter_date_range(
     return out.sort_values("trade_date").reset_index(drop=True)
 
 
+def _read_fresh_json(cache_path: Path, max_age_sec: float | None = None) -> dict[str, Any] | None:
+    if max_age_sec is not None and cache_path.is_file():
+        try:
+            age = time.time() - cache_path.stat().st_mtime
+            if age > max_age_sec:
+                return None
+        except OSError:
+            return None
+    payload = read_json(cache_path)
+    return payload if isinstance(payload, dict) else None
+
+
 def fetch_yahoo_daily_bars(
     symbol: str,
     cache_dir: Path,
@@ -433,6 +445,7 @@ def fetch_yahoo_daily_bars(
     delay_sec: float = 0.35,
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
+    max_age_sec: float | None = None,
 ) -> pd.DataFrame:
     """Fetch daily OHLCV bars from Yahoo Finance with market-hint suffixing and atomic disk cache."""
     bare_sym = _bare_tw_symbol(symbol)
@@ -440,7 +453,7 @@ def fetch_yahoo_daily_bars(
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = read_json(cache_path)
+        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
         if not isinstance(payload, dict):
             hint = market.strip().upper() if market else ""
             if hint in {"TWSE", "TPEX"}:
@@ -580,6 +593,7 @@ def fetch_finmind_stock_margin(
     delay_sec: float = 0.35,
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
+    max_age_sec: float | None = None,
 ) -> pd.DataFrame:
     """Fetch Taiwan stock margin/short-sale balances from FinMind with atomic cache."""
     bare_sym = _bare_tw_symbol(stock_id)
@@ -587,7 +601,7 @@ def fetch_finmind_stock_margin(
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = read_json(cache_path)
+        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
         if not isinstance(payload, dict):
             query_start = (
                 validate_date_key(start_date)
@@ -662,13 +676,14 @@ def fetch_finmind_market_margin(
     delay_sec: float = 0.35,
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
+    max_age_sec: float | None = None,
 ) -> pd.DataFrame:
     """Fetch Taiwan market-wide margin balance (億元) from FinMind with atomic cache."""
     cache_path = finmind_market_margin_cache_path(Path(cache_dir))
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = read_json(cache_path)
+        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
         if not isinstance(payload, dict):
             query_start = (
                 validate_date_key(start_date)

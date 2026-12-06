@@ -66,12 +66,24 @@ def improvement_heatmap(
     if df.empty:
         return pd.DataFrame(index=LOOKBACK_WINDOWS, columns=HORIZONS, dtype=float)
 
-    pivot = (
-        df.groupby(["lookback", "horizon"])["improvement_rate"]
-        .mean()
-        .reset_index()
-        .pivot(index="lookback", columns="horizon", values="improvement_rate")
-    )
+    if {"model_pinball", "best_baseline_pinball"}.issubset(df.columns):
+        agg = (
+            df.groupby(["lookback", "horizon"])[["model_pinball", "best_baseline_pinball"]]
+            .mean()
+            .reset_index()
+        )
+        agg["improvement_rate"] = [
+            improvement_rate(bp, mp)
+            for bp, mp in zip(agg["best_baseline_pinball"], agg["model_pinball"])
+        ]
+        pivot = agg.pivot(index="lookback", columns="horizon", values="improvement_rate")
+    else:
+        pivot = (
+            df.groupby(["lookback", "horizon"])["improvement_rate"]
+            .mean()
+            .reset_index()
+            .pivot(index="lookback", columns="horizon", values="improvement_rate")
+        )
     pivot = pivot.reindex(index=LOOKBACK_WINDOWS, columns=HORIZONS)
     return pivot
 

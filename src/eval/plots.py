@@ -117,18 +117,21 @@ def pit_histogram(
     if counts:
         bin_centers = [(bin_edges[i] + bin_edges[i + 1]) / 2 for i in range(len(counts))]
         width = bin_edges[1] - bin_edges[0] if len(bin_edges) > 1 else 0.1
-        ax.bar(bin_centers, counts, width=width * 0.9, alpha=0.7, color="#1f77b4", edgecolor="black")
+        ax.bar(bin_centers, counts, width=width * 0.9, alpha=0.7, color="#1f77b4", edgecolor="black", label="OOF PIT")
+    n_bins = len(counts) if counts else 10
+    uniform_ref = pit_result.get("n", 0) / n_bins if pit_result.get("n") else 0
     ax.axhline(
-        y=pit_result.get("n", 0) / 10 if pit_result.get("n") else 0,
+        y=uniform_ref,
         color="red",
         linestyle="--",
-        linewidth=1,
+        linewidth=1.5,
         label="Uniform reference",
     )
     ax.set_xlabel("PIT value")
     ax.set_ylabel("Count")
     ax.set_title(title, fontsize=12, pad=12)
     ax.set_xlim(0, 1)
+    ax.legend()
     ax.grid(alpha=0.3)
     plt.tight_layout()
     return _save(fig, path)
