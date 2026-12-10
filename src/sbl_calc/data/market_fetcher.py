@@ -28,6 +28,7 @@ from sbl_calc.cache import (
     validate_symbol_key,
 )
 from sbl_calc.config import PipelineConfig
+from sbl_calc.data.db_cache import open_db_cache, resolve_db_path
 from sbl_calc.data.sbl_fetcher import (
     DEFAULT_TIMEOUT_SEC,
     USER_AGENT,
@@ -446,6 +447,7 @@ def fetch_yahoo_daily_bars(
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_age_sec: float | None = None,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch daily OHLCV bars from Yahoo Finance with market-hint suffixing and atomic disk cache."""
     bare_sym = _bare_tw_symbol(symbol)
@@ -453,7 +455,32 @@ def fetch_yahoo_daily_bars(
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+        _resolved_ticker: str | None = None
+        store = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+        db_hit = store.get_raw("yahoo_chart", f"{bare_sym}|1d|{rng}", max_age_sec=max_age_sec) if store else None
+        if isinstance(db_hit, dict):
+            _res = store.get_raw("yahoo_resolve", bare_sym) if store else None
+            if isinstance(_res, dict) and isinstance(_res.get("symbol"), str):
+                with _resolved_yahoo_lock:
+                    _resolved_yahoo[bare_sym] = _res["symbol"]
+            payload = db_hit
+        else:
+            payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+            if isinstance(payload, dict):
+                if store:
+                    store.put_raw("yahoo_chart", f"{bare_sym}|1d|{rng}", payload)
+                    # upsert normalized from parsed bars (best-effort, no-op if unparseable)
+                    try:
+                        _co = payload.get("chart") if isinstance(payload, dict) else None
+                        _rl = _co.get("result") if isinstance(_co, dict) else None
+                        _bars = parse_bars(_rl[0]) if isinstance(_rl, list) and len(_rl) > 0 else parse_bars(payload if isinstance(payload, dict) else {})
+                        if _bars:
+                            _recs = [{"trade_date": b["date"], "symbol": bare_sym, "open": float(b["open"]), "high": float(b["high"]), "low": float(b["low"]), "close": float(b["close"]), "volume": int(b["volume"])} for b in _bars]
+                            store.upsert_ohlcv_daily(pd.DataFrame.from_records(_recs, columns=list(YAHOO_BAR_COLUMNS)), source="yahoo")
+                    except Exception:
+                        pass
+            else:
+                payload = None
         if not isinstance(payload, dict):
             hint = market.strip().upper() if market else ""
             if hint in {"TWSE", "TPEX"}:
@@ -469,6 +496,7 @@ def fetch_yahoo_daily_bars(
                     )
                     with _resolved_yahoo_lock:
                         _resolved_yahoo[bare_sym] = primary
+                    _resolved_ticker = primary
                 except UpstreamError as exc:
                     if exc.status != 404:
                         raise
@@ -487,6 +515,7 @@ def fetch_yahoo_daily_bars(
                         max_retries=max_retries,
                         delay_sec=delay_sec,
                     )
+                    _resolved_ticker = ysym
             else:
                 ysym = resolve_yahoo(
                     symbol,
@@ -503,7 +532,12 @@ def fetch_yahoo_daily_bars(
                     max_retries=max_retries,
                     delay_sec=delay_sec,
                 )
+                _resolved_ticker = ysym
             atomic_write_json(cache_path, payload)
+            if store is not None and isinstance(payload, dict) and payload:
+                store.put_raw("yahoo_chart", f"{bare_sym}|1d|{rng}", payload)
+                if _resolved_ticker:
+                    store.put_raw("yahoo_resolve", bare_sym, {"symbol": _resolved_ticker})
 
     # Extract the Yahoo chart result[0] object regardless of cache hit/miss.
     # The Yahoo API response wraps everything under {"chart": {"result": [...]}}.
@@ -531,6 +565,9 @@ def fetch_yahoo_daily_bars(
         for b in bars
     ]
     df = pd.DataFrame.from_records(records, columns=list(YAHOO_BAR_COLUMNS))
+    _store2 = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+    if _store2 is not None:
+        _store2.upsert_ohlcv_daily(df, source="yahoo")
     return _filter_date_range(df, start_date, end_date)
 
 
@@ -594,6 +631,7 @@ def fetch_finmind_stock_margin(
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_age_sec: float | None = None,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch Taiwan stock margin/short-sale balances from FinMind with atomic cache."""
     bare_sym = _bare_tw_symbol(stock_id)
@@ -601,7 +639,20 @@ def fetch_finmind_stock_margin(
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+        store = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+        db_hit = store.get_raw("finmind_stock_margin", bare_sym, max_age_sec=max_age_sec) if store else None
+        if isinstance(db_hit, dict) and not _parse_finmind_stock_margin_payload(db_hit, bare_sym).empty:
+            payload = db_hit
+        else:
+            payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+            if isinstance(payload, dict):
+                if store:
+                    store.put_raw("finmind_stock_margin", bare_sym, payload)
+                    _pdf = _parse_finmind_stock_margin_payload(payload, bare_sym)
+                    if not _pdf.empty:
+                        store.upsert_stock_margin_daily(_pdf, source="finmind")
+            else:
+                payload = None
         if not isinstance(payload, dict):
             query_start = (
                 validate_date_key(start_date)
@@ -627,6 +678,11 @@ def fetch_finmind_stock_margin(
                     f"FinMind stock margin error: {payload.get('msg') or payload.get('status')}",
                 )
             atomic_write_json(cache_path, payload)
+            if store is not None:
+                _ndf = _parse_finmind_stock_margin_payload(payload, bare_sym)
+                if not _ndf.empty:
+                    store.put_raw("finmind_stock_margin", bare_sym, payload)
+                    store.upsert_stock_margin_daily(_ndf, source="finmind")
 
     df = _parse_finmind_stock_margin_payload(payload, bare_sym)
     return _filter_date_range(df, start_date, end_date)
@@ -677,13 +733,27 @@ def fetch_finmind_market_margin(
     max_retries: int = 3,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_age_sec: float | None = None,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch Taiwan market-wide margin balance (億元) from FinMind with atomic cache."""
     cache_path = finmind_market_margin_cache_path(Path(cache_dir))
     lock = _path_lock(cache_path)
 
     with lock:
-        payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+        store = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+        db_hit = store.get_raw("finmind_market_margin", "all", max_age_sec=max_age_sec) if store else None
+        if isinstance(db_hit, dict) and not _parse_finmind_market_margin_payload(db_hit).empty:
+            payload = db_hit
+        else:
+            payload = _read_fresh_json(cache_path, max_age_sec=max_age_sec)
+            if isinstance(payload, dict):
+                if store:
+                    store.put_raw("finmind_market_margin", "all", payload)
+                    _pdf = _parse_finmind_market_margin_payload(payload)
+                    if not _pdf.empty:
+                        store.upsert_market_margin_daily(_pdf, source="finmind")
+            else:
+                payload = None
         if not isinstance(payload, dict):
             query_start = (
                 validate_date_key(start_date)
@@ -708,6 +778,11 @@ def fetch_finmind_market_margin(
                     f"FinMind market margin error: {payload.get('msg') or payload.get('status')}",
                 )
             atomic_write_json(cache_path, payload)
+            if store is not None:
+                _ndf = _parse_finmind_market_margin_payload(payload)
+                if not _ndf.empty:
+                    store.put_raw("finmind_market_margin", "all", payload)
+                    store.upsert_market_margin_daily(_ndf, source="finmind")
 
     df = _parse_finmind_market_margin_payload(payload)
     return _filter_date_range(df, start_date, end_date)
@@ -764,10 +839,13 @@ def _fetch_exchange_margin_fallback(
     cfg: PipelineConfig,
     *,
     timeout: float = DEFAULT_TIMEOUT_SEC,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     bare_sym = _bare_tw_symbol(symbol)
     norm_market = "TPEx" if market.strip().upper() == "TPEX" else "TWSE"
     records: list[dict[str, Any]] = []
+    _eff_db = db_path if db_path is not None else (cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None)
+    store = open_db_cache(resolve_db_path(Path(cfg.raw_cache_dir), _eff_db))
 
     for trade_date in _iter_weekdays(start_date, end_date):
         if norm_market == "TWSE":
@@ -785,9 +863,14 @@ def _fetch_exchange_margin_fallback(
             )
             url = f"{TPEX_MARGIN_URL}?{params}"
 
+        _src = "twse_margin_day" if norm_market == "TWSE" else "tpex_margin_day"
         lock = _path_lock(cache_path)
         with lock:
-            payload = read_json(cache_path)
+            payload = store.get_raw(_src, trade_date) if store else None
+            if not isinstance(payload, dict):
+                payload = read_json(cache_path)
+                if isinstance(payload, dict) and store:
+                    store.put_raw(_src, trade_date, payload)
             if not isinstance(payload, dict):
                 payload = _http_get_json_with_retry(
                     url,
@@ -796,12 +879,16 @@ def _fetch_exchange_margin_fallback(
                     delay_sec=cfg.request_delay_sec,
                 )
                 atomic_write_json(cache_path, payload)
+                if store:
+                    store.put_raw(_src, trade_date, payload)
 
         rec = _parse_exchange_margin_payload(
             payload, trade_date, bare_sym, market=norm_market
         )
         if rec is not None:
             records.append(rec)
+            if store is not None:
+                store.upsert_stock_margin_daily(pd.DataFrame.from_records([rec], columns=list(STOCK_MARGIN_COLUMNS)), source="exchange_fallback")
 
     if not records:
         return pd.DataFrame(columns=list(STOCK_MARGIN_COLUMNS))
@@ -829,6 +916,7 @@ def fetch_margin_with_fallback(
             delay_sec=cfg.request_delay_sec,
             max_retries=cfg.max_retries,
             timeout=timeout,
+            db_path=cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None,
         )
         if not df.empty:
             return df
@@ -842,6 +930,7 @@ def fetch_margin_with_fallback(
         end_date,
         cfg,
         timeout=timeout,
+        db_path=cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None,
     )
 
 
@@ -885,6 +974,7 @@ def backfill_market_data(
                 delay_sec=cfg.request_delay_sec,
                 max_retries=cfg.max_retries,
                 timeout=timeout,
+                db_path=cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None,
             )
             ledger.mark_completed(ohlcv_key, {"rows": int(len(ohlcv_df))})
         except Exception as exc:
@@ -933,6 +1023,7 @@ def backfill_market_data(
             delay_sec=cfg.request_delay_sec,
             max_retries=cfg.max_retries,
             timeout=timeout,
+            db_path=cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None,
         )
         ledger.mark_completed("market_margin", {"rows": int(len(market_margin_df))})
     except Exception as exc:

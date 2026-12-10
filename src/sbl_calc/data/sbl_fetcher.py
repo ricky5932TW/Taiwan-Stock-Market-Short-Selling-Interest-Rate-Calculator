@@ -28,6 +28,7 @@ from sbl_calc.cache import (
     validate_symbol_key,
 )
 from sbl_calc.config import RATE_MAX_PCT, RATE_MIN_PCT, PipelineConfig
+from sbl_calc.data.db_cache import open_db_cache, resolve_db_path
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -504,13 +505,35 @@ def fetch_sbl_day_twse(
     rate_min_pct: float = RATE_MIN_PCT,
     rate_max_pct: float = RATE_MAX_PCT,
     max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
+    max_age_sec: float | None = None,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch one day of TWSE public SBL transactions with disk-first atomic caching."""
+    default = date.today().isoformat()
     norm_date = validate_date_key(trade_date)
     norm_sym = validate_symbol_key(stock_no) if stock_no else None
     cache_path = sbl_twse_cache_path(Path(cache_dir), norm_date, norm_sym)
 
-    payload = read_json(cache_path)
+    store = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+    src_key = norm_date if not norm_sym else f"{norm_date}:{norm_sym}"
+    eff = None if norm_date < default else max_age_sec
+    payload = store.get_raw("sbl_twse_day", src_key, max_age_sec=eff) if store else None
+    if isinstance(payload, dict) and _payload_has_sbl_rows(payload):
+        return parse_twse_sbl_payload(
+            payload, norm_date, str(cache_path), stock_no=norm_sym,
+            rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct,
+        )
+    payload = read_json(cache_path) if cache_path.is_file() and (max_age_sec is None or norm_date < default or (time.time() - cache_path.stat().st_mtime) <= max_age_sec) else None
+    if isinstance(payload, dict):
+        if store and _payload_has_sbl_rows(payload):
+            store.put_raw("sbl_twse_day", src_key, payload)
+            parsed = parse_twse_sbl_payload(payload, norm_date, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
+            if not parsed.empty:
+                store.upsert_sbl_daily(aggregate_sbl_daily(parsed), source="TWSE_live")
+        return parse_twse_sbl_payload(
+            payload, norm_date, str(cache_path), stock_no=norm_sym,
+            rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct,
+        )
     if not isinstance(payload, dict):
         compact = norm_date.replace("-", "")
         params: dict[str, str] = {
@@ -532,6 +555,11 @@ def fetch_sbl_day_twse(
         is_today_or_future = date.fromisoformat(norm_date) >= date.today()
         if not (is_today_or_future and not _payload_has_sbl_rows(payload)):
             atomic_write_json(cache_path, payload)
+        if store and _payload_has_sbl_rows(payload):
+            store.put_raw("sbl_twse_day", src_key, payload)
+            _parsed = parse_twse_sbl_payload(payload, norm_date, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
+            if not _parsed.empty:
+                store.upsert_sbl_daily(aggregate_sbl_daily(_parsed), source="TWSE_live")
 
     return parse_twse_sbl_payload(
         payload,
@@ -557,6 +585,7 @@ def fetch_sbl_range_twse(
     rate_max_pct: float = RATE_MAX_PCT,
     max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
     max_age_sec: float | None = None,
+    db_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch a multi-day range of TWSE public SBL transactions in a single request."""
     norm_start = validate_date_key(start_date)
@@ -569,7 +598,22 @@ def fetch_sbl_range_twse(
     norm_sym = validate_symbol_key(stock_no) if stock_no else None
     cache_path = sbl_twse_range_cache_path(Path(cache_dir), norm_start, norm_end, norm_sym)
 
-    payload = _read_fresh_sbl_json(cache_path, max_age_sec=max_age_sec)
+    store = open_db_cache(resolve_db_path(Path(cache_dir), db_path))
+    range_key = f"range:{norm_start}:{norm_end}:{norm_sym or ''}"
+    eff_range = None if norm_end < date.today().isoformat() else max_age_sec
+    db_payload = store.get_raw("sbl_twse_range", range_key, max_age_sec=eff_range) if store else None
+    if isinstance(db_payload, dict) and _payload_has_sbl_rows(db_payload):
+        return parse_twse_sbl_payload(db_payload, norm_start, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
+
+    eff_json = None if norm_end < date.today().isoformat() else max_age_sec
+    payload = _read_fresh_sbl_json(cache_path, max_age_sec=eff_json)
+    if isinstance(payload, dict):
+        if store and _payload_has_sbl_rows(payload):
+            store.put_raw("sbl_twse_range", range_key, payload)
+            _p = parse_twse_sbl_payload(payload, norm_start, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
+            if not _p.empty:
+                store.upsert_sbl_daily(aggregate_sbl_daily(_p), source="TWSE_live")
+        return parse_twse_sbl_payload(payload, norm_start, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
     if not isinstance(payload, dict):
         params: dict[str, str] = {
             "response": "json",
@@ -590,6 +634,11 @@ def fetch_sbl_range_twse(
         includes_today_or_future = date.fromisoformat(norm_end) >= date.today()
         if not (includes_today_or_future and not _payload_has_sbl_rows(payload)):
             atomic_write_json(cache_path, payload)
+        if store and _payload_has_sbl_rows(payload):
+            store.put_raw("sbl_twse_range", range_key, payload)
+            _p2 = parse_twse_sbl_payload(payload, norm_start, str(cache_path), stock_no=norm_sym, rate_min_pct=rate_min_pct, rate_max_pct=rate_max_pct)
+            if not _p2.empty:
+                store.upsert_sbl_daily(aggregate_sbl_daily(_p2), source="TWSE_live")
 
     return parse_twse_sbl_payload(
         payload,
@@ -836,6 +885,7 @@ def backfill_sbl_range(
                         rate_min_pct=cfg.rate_min_pct,
                         rate_max_pct=cfg.rate_max_pct,
                         max_backoff_sec=getattr(cfg, "max_backoff_sec", DEFAULT_MAX_BACKOFF_SEC),
+                        db_path=cfg.resolved_db_path() if hasattr(cfg, "resolved_db_path") else None,
                     )
                 except Exception as exc:
                     ledger.mark_failed(key, str(exc))
@@ -864,5 +914,8 @@ def backfill_sbl_range(
         else pd.DataFrame(columns=list(RAW_SBL_COLUMNS))
     )
     daily_df = aggregate_sbl_daily(combined_raw)
+    _bf_store = open_db_cache(cfg.resolved_db_path()) if hasattr(cfg, "resolved_db_path") else None
+    if _bf_store is not None and not daily_df.empty:
+        _bf_store.upsert_sbl_daily(daily_df, source="backfill")
     atomic_write_parquet(cfg.processed_dir / output_filename, daily_df)
     return daily_df

@@ -48,7 +48,7 @@ from sbl_calc.data.sbl_fetcher import (
     fetch_sbl_range_twse,
     load_sbl_from_csv,
 )
-from sbl_calc.features.builder import build_symbol_features, list_feature_columns
+from sbl_calc.data.db_cache import open_db_cache, seed_from_processed_parquet
 
 STRICT_TW_SYMBOL_RE = re.compile(r"^[0-9]{4,6}[A-Z]?$")
 DEFAULT_MODEL_BUNDLE_PATH = _PROJECT_ROOT / "data" / "processed" / "phase2_model_bundle.joblib"
@@ -244,14 +244,27 @@ def _load_local_symbol_parquet(
     return df.reset_index(drop=True)
 
 
+def _cfg_db_path(cfg: PipelineConfig) -> Path | None:
+    fn = getattr(cfg, "resolved_db_path", None)
+    return cfg.resolved_db_path() if callable(fn) else None
+
+
 def _fetch_twse_sbl_backfill(
     symbol: str,
     cfg: PipelineConfig,
     *,
     local_max_date: str | None = None,
     warnings: list[str] | None = None,
+    store: Any | None = None,
 ) -> pd.DataFrame:
     """Backfill TWSE SBL trades from max(local_max_date + 1d, today - 365d) through today."""
+    if store is not None:
+        try:
+            _md = store.max_sbl_date(symbol)
+        except Exception:
+            _md = None
+        if _md:
+            local_max_date = max(local_max_date, _md) if local_max_date else _md
     today = date.today()
     floor_date = today - timedelta(days=365)
     start_d = floor_date
@@ -275,6 +288,7 @@ def _fetch_twse_sbl_backfill(
             max_retries=2,
             timeout=12.0,
             max_age_sec=LIVE_CACHE_TTL_SEC,
+            db_path=_cfg_db_path(cfg),
         )
     except Exception as exc:
         if warnings is not None:
@@ -283,7 +297,10 @@ def _fetch_twse_sbl_backfill(
 
     if raw_df.empty:
         return pd.DataFrame()
-    return aggregate_sbl_daily(raw_df)
+    daily = aggregate_sbl_daily(raw_df)
+    if store is not None and not daily.empty:
+        store.upsert_sbl_daily(daily, source="TWSE_live")
+    return daily
 
 
 def _gather_symbol_frames(
@@ -300,35 +317,60 @@ def _gather_symbol_frames(
     sources: dict[str, str] = {}
     warnings: list[str] = []
 
+    store = open_db_cache(_cfg_db_path(cfg))
+    if store is not None and not store.is_available():
+        warnings.append("DB 快取無法使用，改用既有 JSON/parquet 路徑")
+        store = None
+    if store is not None:
+        seed_from_processed_parquet(store, {"sbl": DEFAULT_SBL_PARQUET_PATH, "ohlcv": DEFAULT_OHLCV_PARQUET_PATH, "stock_margin": DEFAULT_STOCK_MARGIN_PARQUET_PATH, "market_margin": DEFAULT_MARKET_MARGIN_PARQUET_PATH}, warnings=warnings)
+
     # 1. SBL daily data
     if sbl_df is not None:
         sbl = sbl_df.copy()
         sources["sbl"] = "injected"
     else:
         sbl_local = _load_local_symbol_parquet(DEFAULT_SBL_PARQUET_PATH, symbol=symbol, warnings=warnings)
-        sbl_parts = [sbl_local] if not sbl_local.empty else []
-        sbl_src = "local_cache" if not sbl_local.empty else "none"
+        db_sbl = store.get_sbl_daily(symbol) if store else pd.DataFrame()
+        has_local = not sbl_local.empty
+        has_db = not db_sbl.empty
+        sbl_parts = [sbl_local] if has_local else []
+        if has_db:
+            sbl_parts.append(db_sbl)
+        _live = False
         if use_live_fetch:
             local_max_date: str | None = None
-            if not sbl_local.empty and "trade_date" in sbl_local.columns:
+            if has_local and "trade_date" in sbl_local.columns:
                 valid_dates = sbl_local["trade_date"].astype(str).dropna()
                 if not valid_dates.empty:
                     local_max_date = str(valid_dates.max())[:10]
+            if store is not None:
+                _md = store.max_sbl_date(symbol)
+                if _md:
+                    local_max_date = max(local_max_date, _md) if local_max_date else _md
             live_sbl = _fetch_twse_sbl_backfill(
-                symbol,
-                cfg,
-                local_max_date=local_max_date,
-                warnings=warnings,
+                symbol, cfg, local_max_date=local_max_date, warnings=warnings, store=store,
             )
             if not live_sbl.empty:
+                _live = True
                 sbl_parts.append(live_sbl)
-                sbl_src = "TWSE_live+local_cache" if not sbl_local.empty else "TWSE_live"
         if sbl_parts:
             sbl = pd.concat(sbl_parts, ignore_index=True)
             if "trade_date" in sbl.columns:
                 sbl = sbl.drop_duplicates(subset=["trade_date"], keep="last").sort_values("trade_date")
+            if has_db:
+                if _live and has_local:
+                    sbl_src = "TWSE_live+db_cache+local_cache"
+                elif _live:
+                    sbl_src = "TWSE_live+db_cache"
+                elif has_local:
+                    sbl_src = "db_cache+local_cache"
+                else:
+                    sbl_src = "db_cache"
+            else:
+                sbl_src = ("TWSE_live+local_cache" if has_local else "TWSE_live") if _live else ("local_cache" if has_local else "none")
         else:
             sbl = pd.DataFrame()
+            sbl_src = "none"
         sources["sbl"] = sbl_src
 
     # 2. OHLCV price data (Yahoo Finance)
@@ -337,24 +379,36 @@ def _gather_symbol_frames(
         sources["price"] = "injected"
     else:
         ohlcv = pd.DataFrame()
-        if use_live_fetch:
-            try:
-                ohlcv = fetch_yahoo_daily_bars(
-                    symbol,
-                    cfg.raw_cache_dir,
-                    rng="2y",
-                    delay_sec=0.0,
-                    max_retries=2,
-                    timeout=10.0,
-                    max_age_sec=LIVE_CACHE_TTL_SEC,
-                )
-                if not ohlcv.empty:
-                    sources["price"] = "Yahoo Finance"
-            except Exception as exc:
-                warnings.append(f"Yahoo Finance 股價抓取失敗，改用本地快取 ({exc})")
-        if ohlcv.empty:
-            ohlcv = _load_local_symbol_parquet(DEFAULT_OHLCV_PARQUET_PATH, symbol=symbol, warnings=warnings)
-            sources["price"] = "local_cache" if not ohlcv.empty else "unavailable"
+        sources["price"] = "unavailable"
+        _fresh_cutoff = (date.today() - timedelta(days=7)).isoformat()
+        _db_ohlcv = store.get_ohlcv_daily(symbol) if store else pd.DataFrame()
+        _db_ok = False
+        if store is not None and not _db_ohlcv.empty and "trade_date" in _db_ohlcv.columns:
+            _mx = store.max_ohlcv_date(symbol)
+            _db_ok = bool(_mx and _mx >= _fresh_cutoff)
+        if _db_ok:
+            ohlcv = _db_ohlcv
+            sources["price"] = "db_cache"
+        else:
+            if use_live_fetch:
+                try:
+                    ohlcv = fetch_yahoo_daily_bars(
+                        symbol,
+                        cfg.raw_cache_dir,
+                        rng="2y",
+                        delay_sec=0.0,
+                        max_retries=2,
+                        timeout=10.0,
+                        max_age_sec=LIVE_CACHE_TTL_SEC,
+                        db_path=_cfg_db_path(cfg),
+                    )
+                    if not ohlcv.empty:
+                        sources["price"] = "Yahoo Finance+db_cache" if (store and store.max_ohlcv_date(symbol)) else "Yahoo Finance"
+                except Exception as exc:
+                    warnings.append(f"Yahoo Finance 股價抓取失敗，改用本地快取 ({exc})")
+            if ohlcv.empty:
+                ohlcv = _load_local_symbol_parquet(DEFAULT_OHLCV_PARQUET_PATH, symbol=symbol, warnings=warnings)
+                sources["price"] = "local_cache" if not ohlcv.empty else "unavailable"
 
     # 3. Stock margin balance (FinMind)
     if margin_df is not None:
@@ -362,23 +416,35 @@ def _gather_symbol_frames(
         sources["margin"] = "injected"
     else:
         margin = pd.DataFrame()
-        if use_live_fetch:
-            try:
-                margin = fetch_finmind_stock_margin(
-                    symbol,
-                    cfg.raw_cache_dir,
-                    delay_sec=0.0,
-                    max_retries=2,
-                    timeout=10.0,
-                    max_age_sec=LIVE_CACHE_TTL_SEC,
-                )
-                if not margin.empty:
-                    sources["margin"] = "FinMind"
-            except Exception as exc:
-                warnings.append(f"FinMind 融資資料抓取失敗，改用本地快取 ({exc})")
-        if margin.empty:
-            margin = _load_local_symbol_parquet(DEFAULT_STOCK_MARGIN_PARQUET_PATH, symbol=symbol, warnings=warnings)
-            sources["margin"] = "local_cache" if not margin.empty else "unavailable"
+        sources["margin"] = "unavailable"
+        _fresh_cutoff = (date.today() - timedelta(days=7)).isoformat()
+        _db_m = store.get_stock_margin_daily(symbol) if store else pd.DataFrame()
+        _db_m_ok = False
+        if store is not None and not _db_m.empty and "trade_date" in _db_m.columns:
+            _mx = store.max_stock_margin_date(symbol)
+            _db_m_ok = bool(_mx and _mx >= _fresh_cutoff)
+        if _db_m_ok:
+            margin = _db_m
+            sources["margin"] = "db_cache"
+        else:
+            if use_live_fetch:
+                try:
+                    margin = fetch_finmind_stock_margin(
+                        symbol,
+                        cfg.raw_cache_dir,
+                        delay_sec=0.0,
+                        max_retries=2,
+                        timeout=10.0,
+                        max_age_sec=LIVE_CACHE_TTL_SEC,
+                        db_path=_cfg_db_path(cfg),
+                    )
+                    if not margin.empty:
+                        sources["margin"] = "FinMind+db_cache" if (store and store.max_stock_margin_date(symbol)) else "FinMind"
+                except Exception as exc:
+                    warnings.append(f"FinMind 融資資料抓取失敗，改用本地快取 ({exc})")
+            if margin.empty:
+                margin = _load_local_symbol_parquet(DEFAULT_STOCK_MARGIN_PARQUET_PATH, symbol=symbol, warnings=warnings)
+                sources["margin"] = "local_cache" if not margin.empty else "unavailable"
 
     # 4. Market margin balance (FinMind)
     if market_margin_df is not None:
@@ -386,22 +452,34 @@ def _gather_symbol_frames(
         sources["market_margin"] = "injected"
     else:
         mkt_margin = pd.DataFrame()
-        if use_live_fetch:
-            try:
-                mkt_margin = fetch_finmind_market_margin(
-                    cfg.raw_cache_dir,
-                    delay_sec=0.0,
-                    max_retries=1,
-                    timeout=10.0,
-                    max_age_sec=LIVE_CACHE_TTL_SEC,
-                )
-                if not mkt_margin.empty:
-                    sources["market_margin"] = "FinMind"
-            except Exception as exc:
-                warnings.append(f"FinMind 大盤融資資料抓取失敗，改用本地快取 ({exc})")
-        if mkt_margin.empty:
-            mkt_margin = _load_local_symbol_parquet(DEFAULT_MARKET_MARGIN_PARQUET_PATH, symbol=None, warnings=warnings)
-            sources["market_margin"] = "local_cache" if not mkt_margin.empty else "unavailable"
+        sources["market_margin"] = "unavailable"
+        _fresh_cutoff = (date.today() - timedelta(days=7)).isoformat()
+        _db_mm = store.get_market_margin_daily() if store else pd.DataFrame()
+        _db_mm_ok = False
+        if store is not None and not _db_mm.empty and "trade_date" in _db_mm.columns:
+            _mx = store.max_market_margin_date()
+            _db_mm_ok = bool(_mx and _mx >= _fresh_cutoff)
+        if _db_mm_ok:
+            mkt_margin = _db_mm
+            sources["market_margin"] = "db_cache"
+        else:
+            if use_live_fetch:
+                try:
+                    mkt_margin = fetch_finmind_market_margin(
+                        cfg.raw_cache_dir,
+                        delay_sec=0.0,
+                        max_retries=1,
+                        timeout=10.0,
+                        max_age_sec=LIVE_CACHE_TTL_SEC,
+                        db_path=_cfg_db_path(cfg),
+                    )
+                    if not mkt_margin.empty:
+                        sources["market_margin"] = "FinMind+db_cache" if (store and store.max_market_margin_date()) else "FinMind"
+                except Exception as exc:
+                    warnings.append(f"FinMind 大盤融資資料抓取失敗，改用本地快取 ({exc})")
+            if mkt_margin.empty:
+                mkt_margin = _load_local_symbol_parquet(DEFAULT_MARKET_MARGIN_PARQUET_PATH, symbol=None, warnings=warnings)
+                sources["market_margin"] = "local_cache" if not mkt_margin.empty else "unavailable"
 
     return sbl, ohlcv, margin, mkt_margin, sources, warnings
 

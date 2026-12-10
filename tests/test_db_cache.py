@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from sbl_calc.config import PipelineConfig
+from sbl_calc.data import market_fetcher, sbl_fetcher
 from sbl_calc.data.db_cache import DbCache, open_db_cache, resolve_db_path
 from sbl_calc.data.market_fetcher import MARKET_MARGIN_COLUMNS, STOCK_MARGIN_COLUMNS, YAHOO_BAR_COLUMNS
 from sbl_calc.data.sbl_fetcher import DAILY_SBL_COLUMNS
@@ -124,3 +125,171 @@ def test_config_db_path_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert resolve_db_path(tmp_path, None) == env_path
     assert open_db_cache(None) is None
     assert open_db_cache(env_path) is not None
+
+
+# ===================== Task 2 tests (b)-(e) =====================
+
+def _sbl_payload(date_roc: str = "113年05月02日") -> dict:
+    return {"stat": "OK", "data": [[date_roc, "2330 台積電", "競價", "5", "2.00"]]}
+
+
+def _finmind_sm_payload() -> dict:
+    return {"status": 200, "data": [{"date": "2024-05-02", "MarginPurchaseTodayBalance": 1200, "ShortSaleTodayBalance": 80},
+                                   {"date": "2024-05-03", "MarginPurchaseTodayBalance": 1300, "ShortSaleTodayBalance": 90}]}
+
+
+def _yahoo_chart_payload() -> dict:
+    return {"chart": {"result": [{"meta": {"gmtoffset": 28800}, "timestamp": [1714608000, 1714694400],
+            "indicators": {"quote": [{"open": [500.0, 505.0], "high": [510.0, 515.0], "low": [495.0, 500.0],
+                                      "close": [504.0, 512.0], "volume": [1200000, 1500000]}]}}], "error": None}}
+
+
+def test_second_call_zero_network_sbl_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "cache.db"
+    calls: list[str] = []
+    def stub(url: str, **kw):  # type: ignore[no-untyped-def]
+        calls.append(url)
+        return _sbl_payload()
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", stub)
+    f1 = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", "2024-05-03", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    # delete JSON cache between calls -> DB must serve with zero network
+    json_file = sbl_fetcher.sbl_twse_range_cache_path(tmp_path / "raw", "2024-05-02", "2024-05-03", None)
+    if json_file.exists():
+        json_file.unlink()
+    f2 = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", "2024-05-03", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    assert len(calls) == 1
+    assert len(f1) == len(f2) == 1
+
+
+def test_second_call_zero_network_finmind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "cache.db"
+    calls: list[str] = []
+    def stub(url: str, **kw):  # type: ignore[no-untyped-def]
+        calls.append(url)
+        return _finmind_sm_payload()
+    monkeypatch.setattr(market_fetcher, "_http_get_json_with_retry", stub)
+    f1 = market_fetcher.fetch_finmind_stock_margin("2330", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    jf = market_fetcher.finmind_stock_margin_cache_path(tmp_path / "raw", "2330")
+    if jf.exists():
+        jf.unlink()
+    f2 = market_fetcher.fetch_finmind_stock_margin("2330", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    assert len(calls) == 1
+    assert len(f1) == len(f2) == 2
+
+
+def test_second_call_zero_network_yahoo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "cache.db"
+    monkeypatch.setattr(market_fetcher, "_resolved_yahoo", {})
+    chart_calls: list[str] = []
+    def fake_chart(ysym, interval="1d", rng="5y", **kw):  # type: ignore[no-untyped-def]
+        chart_calls.append(ysym)
+        return _yahoo_chart_payload()
+    monkeypatch.setattr(market_fetcher, "fetch_yahoo_chart", fake_chart)
+    monkeypatch.setattr(market_fetcher, "resolve_yahoo", lambda sym, **kw: "2330.TW")
+    f1 = market_fetcher.fetch_yahoo_daily_bars("2330", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    jf = market_fetcher.yahoo_chart_cache_path(tmp_path / "raw", "2330", interval="1d", rng="5y")
+    if jf.exists():
+        jf.unlink()
+    monkeypatch.setattr(market_fetcher, "_resolved_yahoo", {})
+    f2 = market_fetcher.fetch_yahoo_daily_bars("2330", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    assert len(chart_calls) == 1
+    assert len(f1) == len(f2) == 2
+
+
+def test_historical_never_refetched_and_today_revalidation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date as _date
+    db = tmp_path / "cache.db"
+    calls: list[str] = []
+    def stub(url: str, **kw):  # type: ignore[no-untyped-def]
+        calls.append(url)
+        return _sbl_payload("113年05月02日")
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", stub)
+    # Past weekday: first call caches; delete JSON; 2nd serves DB; stub that raises must not be hit.
+    sbl_fetcher.fetch_sbl_day_twse("2024-05-02", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    jf = sbl_fetcher.sbl_twse_cache_path(tmp_path / "raw", "2024-05-02", None)
+    if jf.exists():
+        jf.unlink()
+    def boom(url: str, **kw):  # type: ignore[no-untyped-def]
+        raise AssertionError("network must not be called for historical DB hit")
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", boom)
+    out = sbl_fetcher.fetch_sbl_day_twse("2024-05-02", tmp_path / "raw", delay_sec=0.0, db_path=db)
+    assert not out.empty
+
+    # Range including today with TTL: immediate 2nd = no network; backdate beyond TTL ->
+    # exactly one revalidation; empty revalidation must preserve good DB payload.
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", stub)
+    calls.clear()
+    today = _date.today().isoformat()
+    r1 = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", today, tmp_path / "raw", delay_sec=0.0,
+                                          max_age_sec=3600, db_path=db)
+    assert len(calls) == 1 and not r1.empty
+    r2 = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", today, tmp_path / "raw", delay_sec=0.0,
+                                          max_age_sec=3600, db_path=db)
+    assert len(calls) == 1 and not r2.empty
+    store = DbCache(db)
+    conn = sqlite3.connect(str(db))
+    conn.execute("UPDATE raw_payload_cache SET fetched_at=? WHERE source='sbl_twse_range'", (time.time() - 7200,))
+    conn.commit(); conn.close()
+    # Also expire the JSON tier so the call must revalidate over the network.
+    _rj = sbl_fetcher.sbl_twse_range_cache_path(tmp_path / "raw", "2024-05-02", today, None)
+    if _rj.exists():
+        _rj.unlink()
+    def empty_stub(url: str, **kw):  # type: ignore[no-untyped-def]
+        calls.append(url)
+        return {"stat": "OK", "data": []}
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", empty_stub)
+    r3 = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", today, tmp_path / "raw", delay_sec=0.0,
+                                          max_age_sec=3600, db_path=db)
+    assert r3.empty
+    assert len(calls) == 2  # exactly one revalidation
+    assert store.get_raw("sbl_twse_range", f"range:2024-05-02:{today}:") is not None  # preserved
+
+
+def test_warm_db_gather_zero_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date as _date
+    import sbl_calc.inference as inference
+    today = _date.today().isoformat()
+    db = tmp_path / "cache.db"
+    store = DbCache(db)
+    store.upsert_sbl_daily(_sbl_row(date=today), source="test")
+    store.upsert_ohlcv_daily(_ohlcv_row(date=today), source="yahoo")
+    store.upsert_stock_margin_daily(pd.DataFrame([{"trade_date": today, "symbol": "2330",
+        "margin_balance": 1000.0, "short_sale_balance": 50.0, "data_source": "finmind"}]), source="finmind")
+    store.upsert_market_margin_daily(pd.DataFrame([{"trade_date": today,
+        "market_margin_balance_bn": 123.4, "data_source": "finmind"}]), source="finmind")
+    monkeypatch.setattr(inference, "_load_local_symbol_parquet", lambda *a, **kw: pd.DataFrame())
+    def boom(*a, **kw):  # type: ignore[no-untyped-def]
+        raise AssertionError("network must not be called with warm DB")
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", boom)
+    monkeypatch.setattr(market_fetcher, "_http_get_json_with_retry", boom)
+    monkeypatch.setattr(market_fetcher, "fetch_yahoo_chart", boom)
+    monkeypatch.setattr(market_fetcher, "resolve_yahoo", boom)
+    cfg = PipelineConfig(raw_cache_dir=tmp_path / "raw", db_path=db)
+    sbl, ohlcv, margin, mkt, sources, warnings = inference._gather_symbol_frames("2330", cfg=cfg, use_live_fetch=True)
+    assert sources == {"sbl": "db_cache", "price": "db_cache", "margin": "db_cache", "market_margin": "db_cache"}
+    assert not sbl.empty and not ohlcv.empty and not margin.empty and not mkt.empty
+    assert not any("抓取失敗" in w for w in warnings)
+
+
+def test_corrupt_db_degrades_to_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sbl_calc.cache import atomic_write_json
+    import sbl_calc.inference as inference
+    db = tmp_path / "cache.db"
+    db.write_bytes(b"not a database")
+    raw = tmp_path / "raw"
+    cache_path = sbl_fetcher.sbl_twse_range_cache_path(raw, "2024-05-02", "2024-05-03", None)
+    atomic_write_json(cache_path, _sbl_payload())
+    def boom(url: str, **kw):  # type: ignore[no-untyped-def]
+        raise AssertionError("network must not be called; JSON fallback must serve")
+    monkeypatch.setattr(sbl_fetcher, "_http_get_json_with_retry", boom)
+    out = sbl_fetcher.fetch_sbl_range_twse("2024-05-02", "2024-05-03", raw, delay_sec=0.0, db_path=db)
+    assert not out.empty and len(out) == 1
+    # _gather with injected frames + corrupt DB returns them unchanged, sources injected.
+    inj_sbl = _sbl_row(); inj_ohlcv = _ohlcv_row()
+    inj_m = pd.DataFrame([{"trade_date": "2026-01-05", "symbol": "2330", "margin_balance": 1.0, "short_sale_balance": 2.0, "data_source": "finmind"}])
+    inj_mm = pd.DataFrame([{"trade_date": "2026-01-05", "market_margin_balance_bn": 1.0, "data_source": "finmind"}])
+    cfg = PipelineConfig(raw_cache_dir=raw, db_path=db)
+    sbl, ohlcv, margin, mkt, sources, _w = inference._gather_symbol_frames(
+        "2330", cfg=cfg, use_live_fetch=True, sbl_df=inj_sbl, ohlcv_df=inj_ohlcv, margin_df=inj_m, market_margin_df=inj_mm)
+    assert sources == {"sbl": "injected", "price": "injected", "margin": "injected", "market_margin": "injected"}
+    assert len(sbl) == 1 and len(ohlcv) == 1
