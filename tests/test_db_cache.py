@@ -293,3 +293,46 @@ def test_corrupt_db_degrades_to_json(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "2330", cfg=cfg, use_live_fetch=True, sbl_df=inj_sbl, ohlcv_df=inj_ohlcv, margin_df=inj_m, market_margin_df=inj_mm)
     assert sources == {"sbl": "injected", "price": "injected", "margin": "injected", "market_margin": "injected"}
     assert len(sbl) == 1 and len(ohlcv) == 1
+
+
+# ===================== Task 3 test (f) =====================
+
+def test_server_quote_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    import server as srv
+    monkeypatch.setenv("SBL_CACHE_DB", str(tmp_path / "cache.db"))
+    srv._reset_db_store()
+    srv._cache.clear()
+    srv._resolved_yahoo.clear()
+    # ts1/ts2 in Asia/Taipei (+28800): 2024-05-02 / 2024-05-03 morning.
+    def canned_chart() -> dict:
+        return {"chart": {"result": [{
+            "meta": {"gmtoffset": 28800, "regularMarketPrice": 100.0, "regularMarketTime": 1714694400,
+                     "previousClose": 99.0, "shortName": "TSMC", "currency": "TWD"},
+            "timestamp": [1714608000, 1714694400],
+            "indicators": {"quote": [{"open": [99.0, 100.0], "high": [101.0, 102.0],
+                                      "low": [98.0, 99.0], "close": [99.5, 100.0], "volume": [1000, 2000]}]},
+        }], "error": None}}
+    http_calls: list[str] = []
+    def counting_http(url: str, **kw):  # type: ignore[no-untyped-def]
+        http_calls.append(url)
+        return canned_chart()
+    monkeypatch.setattr(srv, "_http_json", counting_http)
+    q1 = srv.build_quote("2330")
+    assert q1["ok"] is True and q1["available"] is True and q1["spot"] == 100.0
+    assert len(http_calls) >= 1
+    # Simulate restart: clear in-memory L1 + DB singleton, network now forbidden.
+    srv._cache.clear()
+    srv._resolved_yahoo.clear()
+    srv._reset_db_store()
+    def boom_http(url: str, **kw):  # type: ignore[no-untyped-def]
+        raise AssertionError("network must not be called on warm DB after restart")
+    monkeypatch.setattr(srv, "_http_json", boom_http)
+    q2 = srv.build_quote("2330")
+    assert q2["ok"] is True and q2["available"] is True and q2["spot"] == 100.0
+    store = srv._get_db_store()
+    assert store is not None
+    assert store.get_raw("server_yahoo_resolve", "2330") is not None
+    # Health never fails and exposes db_cache stats.
+    health = srv.get_health_payload()
+    assert health["ok"] is True and "db_cache" in health

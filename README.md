@@ -134,3 +134,11 @@ uv sync          # 依據 pyproject.toml 與 uv.lock 安裝鎖定版本之相依
    - **平衡**：對應期望年化報酬極大值之最佳掛單利率 `r*`。
    - **積極**：以較高掛單利率爭取較高單筆息收，同時承受較低成交機率。
 3. **設定利率折扣**：透過頂欄「折扣」選單於 `80%–100%` 區間調整（預設為 `100% 原值`，建議選用 `90%`），對模型輸出進行保守折減，以校正證交所公開歷史最高成交利率口徑所帶來的樂觀偏誤。
+
+### 本地資料快取（SQLite DB）
+
+已抓取的資料會寫入本地 SQLite 快取 `data/raw/cache.db`（stdlib `sqlite3`，無額外相依），重啟服務或 TTL 過期後不再重複呼叫 TWSE / Yahoo / FinMind：
+
+- 覆寫位置：環境變數 `SBL_CACHE_DB` 指向其他路徑，或程式內 `PipelineConfig(db_path=..., db_enabled=False)`。`.gitignore` 已涵蓋 `data/raw/*.db`、`*.db-wal`、`*.db-shm`。
+- 歷史（過去日期）列入 DB 後永不重抓；僅「今天／尾端」資料依 TTL 重新驗證（每次查詢至多一次），上游回空值不會覆寫既有列。
+- DB 損毀或鎖定時自動降級沿用既有 JSON／parquet 路徑，不中斷推論。刪除 `cache.db`（連同 `-wal`／`-shm`）即可由 API 重建。

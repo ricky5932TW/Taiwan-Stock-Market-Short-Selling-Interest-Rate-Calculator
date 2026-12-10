@@ -49,6 +49,7 @@ from sbl_calc.data.sbl_fetcher import (
     load_sbl_from_csv,
 )
 from sbl_calc.data.db_cache import open_db_cache, seed_from_processed_parquet
+from sbl_calc.features.builder import build_symbol_features, list_feature_columns
 
 STRICT_TW_SYMBOL_RE = re.compile(r"^[0-9]{4,6}[A-Z]?$")
 DEFAULT_MODEL_BUNDLE_PATH = _PROJECT_ROOT / "data" / "processed" / "phase2_model_bundle.joblib"

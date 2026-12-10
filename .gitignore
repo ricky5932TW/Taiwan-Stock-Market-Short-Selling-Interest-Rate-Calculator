@@ -46,6 +46,11 @@ scratch/*.txt
 # Upstream raw caches are always rebuilt from the public TWSE / Yahoo / FinMind APIs.
 data/raw/
 
+# SQLite DB cache (also covered by data/raw/ above; delete the .db file to rebuild)
+data/raw/*.db
+data/raw/*.db-wal
+data/raw/*.db-shm
+
 # Intermediate training artifacts stay out of git ...
 data/processed/*
 

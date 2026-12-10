@@ -41,6 +41,8 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from sbl_calc.config import PipelineConfig
+from sbl_calc.data.db_cache import DbCache, open_db_cache
 from sbl_calc.inference import (
     ModelLoadError,
     load_models,
@@ -77,6 +79,40 @@ _model_status: dict[str, Any] = {
     "model_version": None,
     "error": None,
 }
+
+_db_store_lock = threading.Lock()
+_db_store: DbCache | None = None
+_db_store_path: Path | None = None
+
+
+def _get_db_store() -> DbCache | None:
+    """Lazy DB singleton resolving PipelineConfig path each call (env honored)."""
+    global _db_store, _db_store_path
+    try:
+        resolved = PipelineConfig().resolved_db_path()
+    except Exception:
+        return None
+    if resolved is None:
+        return None
+    with _db_store_lock:
+        if _db_store is not None and _db_store_path == resolved:
+            return _db_store
+        store = open_db_cache(resolved)
+        if store is None or not store.is_available():
+            _db_store = None
+            _db_store_path = resolved
+            return None
+        _db_store = store
+        _db_store_path = resolved
+        return _db_store
+
+
+def _reset_db_store() -> None:
+    """Clear the DB singleton (test / restart-simulation hook)."""
+    global _db_store, _db_store_path
+    with _db_store_lock:
+        _db_store = None
+        _db_store_path = None
 
 
 class UpstreamError(Exception):
@@ -146,6 +182,13 @@ def fetch_yahoo_chart(ysym: str, interval: str = "1d", rng: str = "5d") -> dict[
     if found:
         return cached_val
 
+    _store = _get_db_store()
+    if _store is not None:
+        _hit = _store.get_raw("server_yahoo_chart", f"{ysym}|{interval}|{rng}", max_age_sec=CACHE_TTL)
+        if isinstance(_hit, dict) and isinstance(_hit.get("result"), dict):
+            _cache_set(key, _hit["result"], CACHE_TTL)
+            return _hit["result"]
+
     q = urllib.parse.urlencode(
         {"interval": interval, "range": rng, "includePrePost": "false", "events": "div,split"}
     )
@@ -188,6 +231,9 @@ def fetch_yahoo_chart(ysym: str, interval: str = "1d", rng: str = "5d") -> dict[
         raise UpstreamError(404, f"no data for {ysym}")
 
     _cache_set(key, result, CACHE_TTL)
+    _s2 = _get_db_store()
+    if _s2 is not None:
+        _s2.put_raw("server_yahoo_chart", f"{ysym}|{interval}|{rng}", {"result": result})
     return result
 
 
@@ -232,6 +278,13 @@ def resolve_tw_yahoo(norm_symbol: str) -> str:
     with _resolved_yahoo_lock:
         if norm_symbol in _resolved_yahoo:
             return _resolved_yahoo[norm_symbol]
+    _store = _get_db_store()
+    if _store is not None:
+        _hit = _store.get_raw("server_yahoo_resolve", norm_symbol)
+        if isinstance(_hit, dict) and isinstance(_hit.get("symbol"), str):
+            with _resolved_yahoo_lock:
+                _resolved_yahoo[norm_symbol] = _hit["symbol"]
+            return _hit["symbol"]
     candidates = [f"{norm_symbol}.TW", f"{norm_symbol}.TWO"]
     last: UpstreamError | None = None
     for cand in candidates:
@@ -239,6 +292,9 @@ def resolve_tw_yahoo(norm_symbol: str) -> str:
             if _parse_bars(fetch_yahoo_chart(cand, "1d", "5d")):
                 with _resolved_yahoo_lock:
                     _resolved_yahoo[norm_symbol] = cand
+                _s3 = _get_db_store()
+                if _s3 is not None:
+                    _s3.put_raw("server_yahoo_resolve", norm_symbol, {"symbol": cand})
                 return cand
             last = UpstreamError(404, f"no data for {cand}")
         except UpstreamError as exc:
@@ -333,6 +389,11 @@ def preload_models() -> dict[str, Any]:
 def get_health_payload() -> dict[str, Any]:
     with _model_status_lock:
         mstat = dict(_model_status)
+    try:
+        _hs = _get_db_store()
+        _db_info: dict[str, Any] = _hs.stats() if (_hs is not None and _hs.is_available()) else {"enabled": False}
+    except Exception:
+        _db_info = {"enabled": False}
     return {
         "ok": True,
         "service": "sbl-lending-rate-calculator",
@@ -341,6 +402,7 @@ def get_health_payload() -> dict[str, Any]:
         "model_version": mstat["model_version"],
         "model_error": mstat["error"],
         "training_enabled": False,
+        "db_cache": _db_info,
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
 
