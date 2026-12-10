@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 
 LOOKBACK_WINDOWS: tuple[int, ...] = (5, 20, 60, 120, 240)
@@ -28,6 +29,8 @@ class PipelineConfig:
     max_retries: int = 3
     max_backoff_sec: float = 30.0
     sbl_csv_path: Path | None = None
+    db_path: Path | None = None
+    db_enabled: bool = True
 
     def __post_init__(self) -> None:
         if not self.lookback_windows or any(w <= 0 for w in self.lookback_windows):
@@ -53,3 +56,16 @@ class PipelineConfig:
         object.__setattr__(self, "processed_dir", Path(self.processed_dir))
         if self.sbl_csv_path is not None:
             object.__setattr__(self, "sbl_csv_path", Path(self.sbl_csv_path))
+        if self.db_path is not None:
+            object.__setattr__(self, "db_path", Path(self.db_path))
+
+    def resolved_db_path(self) -> Path | None:
+        # Precedence db_cache.resolve_db_path mirrors this for fetcher standalone calls.
+        if not self.db_enabled:
+            return None
+        if self.db_path is not None:
+            return Path(self.db_path)
+        env = os.environ.get("SBL_CACHE_DB")
+        if env:
+            return Path(env)
+        return Path(self.raw_cache_dir) / "cache.db"
